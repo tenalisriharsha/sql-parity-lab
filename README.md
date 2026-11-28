@@ -1,0 +1,138 @@
+# sql-parity-lab
+
+[![CI](https://github.com/tenalisriharsha/sql-parity-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/tenalisriharsha/sql-parity-lab/actions/workflows/ci.yml)
+
+A differential-testing lab for SQL that finds where the **same query
+text** quietly means something different on **AWS Athena** (Trino
+engine) than it does on **Google BigQuery**.
+
+Two SQL engines that both speak "standard SQL" still disagree on basics:
+whether `a / b` over two integers truncates or returns a float, which
+end of a sort NULLs land on by default, whether an array starts at
+index 0 or 1, how a timestamp's time zone is modeled, which rounding
+rule a `CAST` uses. Port a query from one engine to the other without
+knowing these differences and you get a result that is wrong, not an
+error you'd notice. `sql-parity-lab` is a catalog of those differences
+plus tooling built on [sqlglot](https://github.com/tobymao/sqlglot) that
+transpiles a query between the two dialects and flags which of those
+known traps it might be walking into.
+
+## Quick start
+
+From a checkout of this repository:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+
+sql-parity-lab rules --category arithmetic
+sql-parity-lab show R001
+sql-parity-lab check "SELECT a / b, arr[1] FROM t ORDER BY a"
+sql-parity-lab transpile "SELECT a / b, arr[1] FROM t ORDER BY a" --from athena --to bigquery
+```
+
+## Preview
+
+`sql-parity-lab --help` -- the four commands the CLI exposes:
+
+![sql-parity-lab --help](docs/screenshots/01-help.png)
+
+`sql-parity-lab rules --category arithmetic` -- listing a slice of the catalog:
+
+![rules --category arithmetic](docs/screenshots/02-rules-list.png)
+
+`sql-parity-lab show R001` -- full detail for one rule, including the
+documented behavior on each engine:
+
+![show R001](docs/screenshots/03-show-rule.png)
+
+`sql-parity-lab check` -- the headline feature: flagging every known
+trap a query touches, with the reasoning and a pointer back to the
+catalog entry (exits non-zero so this can gate CI):
+
+![check with traps detected](docs/screenshots/04-check-traps.png)
+
+`sql-parity-lab check` on a query with nothing to flag:
+
+![check with no traps](docs/screenshots/05-check-clean.png)
+
+`sql-parity-lab transpile` -- rewriting a query from Athena's dialect to
+BigQuery's, which fixes the purely syntactic differences (array index,
+function names, explicit NULL ordering) but cannot fix a runtime
+semantic difference like integer division, which is exactly why `check`
+exists alongside it:
+
+![transpile athena to bigquery](docs/screenshots/06-transpile.png)
+
+## How it works
+
+1. **The rule catalog** (`sql_parity_lab/catalog.py`, rendered as
+   [`docs/RULE_CATALOG.md`](docs/RULE_CATALOG.md)) is the source of
+   truth: 28 documented differences between Athena/Trino and BigQuery,
+   covering integer vs. float division, NULL ordering defaults,
+   timestamp/time-zone handling, date/timestamp parsing and formatting,
+   rounding, array indexing, regex dialects, approximate functions,
+   DISTINCT/GROUP BY edge cases, and type coercion. Every entry is taken
+   from each engine's own reference documentation.
+2. **`sql-parity-lab transpile`** uses sqlglot to rewrite a query from
+   one engine's dialect into the other's, fixing the differences that
+   are purely syntactic (sqlglot already knows, for example, that
+   `arr[1]` on Athena is `arr[OFFSET(0)]` on BigQuery, and that an
+   implicit `NULLS LAST` needs to become explicit when crossing
+   engines).
+3. **`sql-parity-lab check`** runs a lighter heuristic pass -- a mix of
+   sqlglot AST checks and keyword matching -- over a query and reports
+   every catalog rule it might be touching, whether or not sqlglot can
+   fix it automatically. This is the part that matters most: some of
+   these traps (integer division, rounding, timestamp semantics) are
+   *runtime* differences that no amount of syntax rewriting can paper
+   over.
+
+### What this is not
+
+**`sql-parity-lab` does not run your query against a real Athena or
+BigQuery account.** Every rule in the catalog and every match `check`
+reports comes from the documented, catalog-encoded behavior of each
+engine, not from live execution. `check` is a heuristic: it recognizes
+syntactic *shapes* (a bare `/`, an unqualified `ORDER BY`, a call to
+`APPROX_DISTINCT`) that the catalog says are worth a second look -- it
+cannot see a column's declared type, so a match is "go read this rule
+and confirm," not proof that the query is broken.
+
+A planned, explicitly opt-in **manual real-engine profile** will let a
+user with their own AWS/GCP credentials verify a specific catalog rule
+against a live Athena workgroup or BigQuery project. That profile is
+not implemented yet; when it lands it will never run unattended or in
+CI -- only ever invoked directly by a user who has decided to spend
+their own cloud spend and credentials on it.
+
+## CLI reference
+
+```
+sql-parity-lab rules [--category CATEGORY]
+sql-parity-lab show RULE_ID
+sql-parity-lab transpile SQL [--file PATH] [--from {athena,bigquery}] [--to {athena,bigquery}]
+sql-parity-lab check SQL [--file PATH] [--engine {athena,bigquery}]
+```
+
+- `rules` lists every catalog rule (id, severity, category, title);
+  `--category` filters to one of the 10 categories in the catalog.
+- `show RULE_ID` prints full detail for one rule: the trap, the
+  documented behavior on each engine, an example query, and any note.
+- `transpile` reads SQL from the argument, `--file`, or stdin, and
+  prints the equivalent query in the target dialect, or a clear error
+  if the input doesn't parse as the source dialect.
+- `check` reads SQL the same way and prints every catalog rule it might
+  touch with a one-line reason for the match; it exits `1` if anything
+  matched and `0` otherwise, so it can gate a CI step on its own.
+
+## Status
+
+This project is under active development. See [PROGRESS.md](PROGRESS.md)
+for the full architecture, the phased build plan, and exactly what's
+done versus planned next.
+
+## License
+
+MIT -- see [LICENSE](LICENSE).
