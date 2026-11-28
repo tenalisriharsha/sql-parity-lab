@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sql-parity-lab"
+version = "0.1.0"
+description = "Differential-testing lab for SQL semantic parity between AWS Athena (Trino) and Google BigQuery"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "tenalisriharsha" }]
+dependencies = [
+    "sqlglot>=23.0.0",
+    "click>=8.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+    "hypothesis>=6.100.0",
+]
+
+[project.scripts]
+sql-parity-lab = "sql_parity_lab.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["sql_parity_lab*"]
