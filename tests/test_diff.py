@@ -112,6 +112,14 @@ def test_run_diff_row_diffs_align_with_declared_columns_for_order_by_query():
             assert len(row_diff.athena_row) == len(result.columns)
         if row_diff.bigquery_row is not None:
             assert len(row_diff.bigquery_row) == len(result.columns)
+    # Pin the actual values too, not just the width: a leading __rid column
+    # (e.g. row_index 0-7) stripped incorrectly would still happen to leave
+    # a 1-wide tuple on some rows, so the width check alone can't catch every
+    # misalignment. These are the real "a" values for this known seed.
+    assert result.row_diffs[0].athena_row == (-999999,)
+    assert result.row_diffs[0].bigquery_row == (None,)
+    assert result.row_diffs[-1].athena_row == (None,)
+    assert result.row_diffs[-1].bigquery_row == (788097,)
 
 
 def test_run_diff_unparseable_sql_raises_model_error():

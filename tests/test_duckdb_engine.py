@@ -153,6 +153,27 @@ def test_model_sql_cast_float_to_int_rounds_half_away_from_zero_on_bigquery():
     assert con.execute(sql).fetchone() == (3,)
 
 
+def test_model_sql_cast_float_to_int_rounds_negative_half_away_from_zero_on_bigquery():
+    # docs/ENGINE_MODELS.md calls out -2.5 specifically: round-half-away-from-zero
+    # must round it to -3, not -2 (which is what round-half-to-even would give).
+    schema = {"x": ColumnType.FLOAT}
+    table = TableSpec(name="t", columns=(ColumnSpec("x", ColumnType.FLOAT),))
+    con = _connect_with(table, [{"x": -2.5}])
+    sql = model_sql("SELECT CAST(x AS INT) FROM t", schema, MODEL_BIGQUERY)
+    assert con.execute(sql).fetchone() == (-3,)
+
+
+def test_model_sql_cast_float_to_int_rounds_half_to_even_boundary_on_bigquery():
+    # 0.5 is the other boundary docs/ENGINE_MODELS.md implies is risky: DuckDB's
+    # native vectorized CAST would round-half-to-even here (0.5 -> 0), but
+    # BigQuery's documented rule is round-half-away-from-zero (0.5 -> 1).
+    schema = {"x": ColumnType.FLOAT}
+    table = TableSpec(name="t", columns=(ColumnSpec("x", ColumnType.FLOAT),))
+    con = _connect_with(table, [{"x": 0.5}])
+    sql = model_sql("SELECT CAST(x AS INT) FROM t", schema, MODEL_BIGQUERY)
+    assert con.execute(sql).fetchone() == (1,)
+
+
 def test_model_sql_cast_of_int_column_is_untouched_on_both_models():
     schema = {"a": ColumnType.INT}
     sql = "SELECT CAST(a AS INT) FROM t"
