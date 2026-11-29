@@ -13,12 +13,13 @@ authors = [{ name = "tenalisriharsha" }]
 dependencies = [
     "sqlglot>=23.0.0",
     "click>=8.1.0",
+    "duckdb>=1.0.0",
+    "hypothesis>=6.100.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.4.0",
-    "hypothesis>=6.100.0",
 ]
 
 [project.scripts]
