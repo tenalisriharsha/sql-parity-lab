@@ -125,18 +125,23 @@ def _rewrite_division(tree: exp.Expression, schema: dict[str, ColumnType], model
         div.replace(sqlglot.parse_one(replacement_sql, read="duckdb"))
 
 
-def _rewrite_cast_truncation(tree: exp.Expression, schema: dict[str, ColumnType], model: str) -> None:
-    if model != MODEL_ATHENA:
-        # BigQuery model: DuckDB's native CAST already rounds half-away-from-zero,
-        # matching BigQuery's documented rule -- nothing to rewrite.
-        return
+def _rewrite_cast_rounding(tree: exp.Expression, schema: dict[str, ColumnType], model: str) -> None:
     for cast in list(tree.find_all(exp.Cast)):
         if cast.to.this not in _INT_CAST_TYPES:
             continue
         if _operand_type(cast.this, schema) is not ColumnType.FLOAT:
             continue
         inner_sql = cast.this.sql(dialect="duckdb")
-        replacement_sql = f"CAST(TRUNC(CAST({inner_sql} AS DOUBLE)) AS BIGINT)"
+        if model == MODEL_ATHENA:
+            replacement_sql = f"CAST(TRUNC(CAST({inner_sql} AS DOUBLE)) AS BIGINT)"
+        else:
+            # DuckDB's native CAST rounds a float *column* half-to-even at
+            # runtime (constant-folded literals round half-away-from-zero
+            # instead, which is why a shell check against a literal looked
+            # like a match -- it wasn't testing the code path real queries
+            # take). round() does round-half-away-from-zero on columns too,
+            # matching BigQuery's documented CAST rule.
+            replacement_sql = f"CAST(round(CAST({inner_sql} AS DOUBLE)) AS BIGINT)"
         cast.replace(sqlglot.parse_one(replacement_sql, read="duckdb"))
 
 
@@ -179,7 +184,7 @@ def model_sql(
 
     _force_null_ordering(tree, model)
     _rewrite_division(tree, schema, model)
-    _rewrite_cast_truncation(tree, schema, model)
+    _rewrite_cast_rounding(tree, schema, model)
 
     for column_name in reversed(prepend_columns):
         tree.expressions.insert(0, exp.column(column_name))
