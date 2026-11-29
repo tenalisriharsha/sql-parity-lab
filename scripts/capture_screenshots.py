@@ -151,6 +151,34 @@ SHOTS = [
             "bigquery",
         ],
     },
+    {
+        "name": "07-diff-divergence",
+        "title": "sql-parity-lab diff (integer division divergence)",
+        "cmd": [
+            "sql-parity-lab",
+            "diff",
+            "SELECT a / b FROM t",
+            "--schema",
+            "a:int,b:int",
+            "--rows",
+            "20",
+            "--seed",
+            "3",
+        ],
+    },
+    {
+        "name": "08-diff-clean",
+        "title": "sql-parity-lab diff (no divergence)",
+        "cmd": [
+            "sql-parity-lab",
+            "diff",
+            "SELECT a FROM t",
+            "--schema",
+            "a:string",
+            "--rows",
+            "10",
+        ],
+    },
 ]
 
 
