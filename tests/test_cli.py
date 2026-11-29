@@ -22,10 +22,10 @@ def runner() -> CliRunner:
     return CliRunner()
 
 
-def test_help_lists_all_four_commands(runner: CliRunner):
+def test_help_lists_all_five_commands(runner: CliRunner):
     result = runner.invoke(main, ["--help"])
     assert result.exit_code == 0
-    for command in ("rules", "show", "transpile", "check"):
+    for command in ("rules", "show", "transpile", "check", "diff"):
         assert command in result.output
 
 
@@ -175,3 +175,105 @@ def test_read_sql_raises_usage_error_with_no_sql_file_or_stdin(monkeypatch):
     monkeypatch.setattr(sys, "stdin", _TtyStdin())
     with pytest.raises(click.UsageError):
         _read_sql(None, None)
+
+
+def test_diff_detects_divergence_and_exits_nonzero(runner: CliRunner):
+    # Known, reproducible int-division divergence (see tests/test_diff.py).
+    result = runner.invoke(main, ["diff", "SELECT a / b FROM t", "--schema", "a:int,b:int", "--rows", "3", "--seed", "2"])
+    assert result.exit_code == 1
+    assert "Candidate rules for this query: R001, R002" in result.output
+    assert "row(s) diverged" in result.output
+
+
+def test_diff_clean_query_exits_zero(runner: CliRunner):
+    result = runner.invoke(main, ["diff", "SELECT a FROM t", "--schema", "a:int", "--rows", "3", "--seed", "1"])
+    assert result.exit_code == 0
+    assert "No candidate rules for this query shape" in result.output
+    assert "No divergence" in result.output
+
+
+def test_diff_both_models_erroring_is_not_a_divergence(runner: CliRunner):
+    # Known seed where a generated row has b=0: both models raise.
+    result = runner.invoke(main, ["diff", "SELECT a / b FROM t", "--schema", "a:int,b:int", "--rows", "3", "--seed", "7"])
+    assert result.exit_code == 0
+    assert "the engines agree this query errors" in result.output
+
+
+def test_diff_is_deterministic_for_same_seed(runner: CliRunner):
+    args = ["diff", "SELECT a / b FROM t", "--schema", "a:int,b:int", "--rows", "5", "--seed", "3"]
+    first = runner.invoke(main, args)
+    second = runner.invoke(main, args)
+    assert first.output == second.output
+    assert first.exit_code == second.exit_code
+
+
+def test_diff_from_file(runner: CliRunner, tmp_path):
+    sql_file = tmp_path / "q.sql"
+    sql_file.write_text("SELECT a / b FROM t", encoding="utf-8")
+    result = runner.invoke(
+        main, ["diff", "--file", str(sql_file), "--schema", "a:int,b:int", "--rows", "3", "--seed", "2"]
+    )
+    assert result.exit_code == 1
+    assert "R001" in result.output
+
+
+def test_diff_from_stdin(runner: CliRunner):
+    result = runner.invoke(
+        main,
+        ["diff", "--schema", "a:int,b:int", "--rows", "3", "--seed", "2"],
+        input="SELECT a / b FROM t",
+    )
+    assert result.exit_code == 1
+    assert "R001" in result.output
+
+
+def test_diff_missing_required_schema_option_is_a_usage_error(runner: CliRunner):
+    result = runner.invoke(main, ["diff", "SELECT a FROM t"])
+    assert result.exit_code == 2
+    assert "Missing option" in result.output
+
+
+def test_diff_malformed_schema_is_a_click_exception(runner: CliRunner):
+    result = runner.invoke(main, ["diff", "SELECT a FROM t", "--schema", "not-a-schema"])
+    assert result.exit_code == 1
+    assert "Malformed schema entry" in result.output
+
+
+def test_diff_unknown_column_type_is_a_click_exception(runner: CliRunner):
+    result = runner.invoke(main, ["diff", "SELECT a FROM t", "--schema", "a:decimal"])
+    assert result.exit_code == 1
+    assert "Unknown column type" in result.output
+
+
+def test_diff_unparseable_sql_is_a_click_exception(runner: CliRunner):
+    result = runner.invoke(main, ["diff", "SELECT FROM FROM FROM", "--schema", "a:int"])
+    assert result.exit_code == 1
+    assert "Could not parse as athena" in result.output
+
+
+def test_diff_zero_rows_is_a_click_exception(runner: CliRunner):
+    result = runner.invoke(main, ["diff", "SELECT a FROM t", "--schema", "a:int", "--rows", "0"])
+    assert result.exit_code == 1
+    assert "n_rows must be >= 1" in result.output
+
+
+def test_diff_invalid_source_choice_is_a_usage_error(runner: CliRunner):
+    result = runner.invoke(main, ["diff", "SELECT 1", "--schema", "a:int", "--source", "snowflake"])
+    assert result.exit_code == 2
+
+
+def test_diff_source_bigquery_is_accepted(runner: CliRunner):
+    result = runner.invoke(
+        main, ["diff", "SELECT a / b FROM t", "--schema", "a:int,b:int", "--source", "bigquery", "--rows", "3", "--seed", "2"]
+    )
+    assert result.exit_code == 1
+    assert "R001" in result.output
+
+
+def test_diff_help_documents_schema_and_exit_behavior(runner: CliRunner):
+    result = runner.invoke(main, ["diff", "--help"])
+    assert result.exit_code == 0
+    assert "--schema" in result.output
+    assert "--rows" in result.output
+    assert "--seed" in result.output
+    assert "--source" in result.output
