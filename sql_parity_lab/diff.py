@@ -127,9 +127,16 @@ def run_diff(
         if query_has_order_by(sql, source_engine=source_engine):
             # Result position is itself what R004/R005 test, so compare the
             # two sequences positionally rather than realigning by __rid.
+            # The leading __rid column is still present in each raw row (it
+            # rides along via prepend_columns) and must be stripped before
+            # comparing/reporting, same as the non-ORDER BY path below.
             for position, (athena_row, bigquery_row) in enumerate(zip_longest(athena_rows, bigquery_rows)):
-                if athena_row != bigquery_row:
-                    row_diffs.append(RowDiff(row_index=position, athena_row=athena_row, bigquery_row=bigquery_row))
+                stripped_athena = athena_row[1:] if athena_row is not None else None
+                stripped_bigquery = bigquery_row[1:] if bigquery_row is not None else None
+                if stripped_athena != stripped_bigquery:
+                    row_diffs.append(
+                        RowDiff(row_index=position, athena_row=stripped_athena, bigquery_row=stripped_bigquery)
+                    )
         else:
             athena_by_rid = {row[0]: row[1:] for row in athena_rows}
             bigquery_by_rid = {row[0]: row[1:] for row in bigquery_rows}

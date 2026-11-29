@@ -45,11 +45,17 @@ section is based on):
 - `7 / 0` is `Infinity`, even for two integer literals -- DuckDB never
   raises for division by zero, matching neither engine's integer-division
   error behavior.
-- `CAST(1.5 AS INTEGER)` is `2`, `CAST(2.5 AS INTEGER)` is `3`,
-  `CAST(-1.5 AS INTEGER)` is `-2` -- round-half-away-from-zero, which
-  already matches BigQuery's documented CAST rounding rule.
+- `CAST(2.5 AS INTEGER)` on a *literal* is `3` (round-half-away-from-zero,
+  matching BigQuery's documented CAST rounding rule) -- but on a *column*
+  it's `2`: DuckDB constant-folds a literal CAST at parse time using one
+  rounding rule, then uses round-half-to-even at runtime for the vectorized
+  column path every real query actually takes. Both engine models need an
+  explicit rounding primitive rather than relying on DuckDB's native CAST.
 - `TRUNC(x)` truncates toward zero for floats, which is exactly the
   primitive Athena's CAST rounding needs and DuckDB's own CAST doesn't do.
+- `round(x)` on a float *column* rounds half-away-from-zero (`round(2.5)`
+  is `3.0`, `round(-2.5)` is `-3.0`), which is exactly the primitive
+  BigQuery's CAST rounding needs and DuckDB's own CAST doesn't reliably do.
 - `error('message')` raises a DuckDB runtime error from inside a `CASE`
   expression, which is the primitive used to model "this engine raises
   here."
@@ -80,9 +86,11 @@ So the shim layer's job, per rule:
 - **R003 (CAST rounding):** for every `CAST(<expr> AS <int type>)` where
   `<expr>`'s static type is the lab's `float` column type, the Athena
   model rewrites it to `CAST(TRUNC(CAST(<expr> AS DOUBLE)) AS BIGINT)`;
-  the BigQuery model leaves the CAST untouched, since DuckDB's native
-  CAST rounding already matches BigQuery's documented rule. (BigQuery
-  also errors on out-of-range values; that part of R003 is not modeled.)
+  the BigQuery model rewrites it to `CAST(round(CAST(<expr> AS DOUBLE))
+  AS BIGINT)`. Both rewrites are necessary: DuckDB's native CAST only
+  rounds half-away-from-zero for constant-folded literals, not for the
+  column values every real query actually casts. (BigQuery also errors
+  on out-of-range values; that part of R003 is not modeled.)
 - **R004/R005 (NULL ordering):** for every `ORDER BY` item, the
   `nulls_first` flag is set directly from a small per-engine, per-`DESC`
   lookup table (Athena: ASC -> last, DESC -> first; BigQuery: ASC ->
