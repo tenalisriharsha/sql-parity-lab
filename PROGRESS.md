@@ -34,12 +34,20 @@ sql_parity_lab/
   dialects.py      Lab engine name -> sqlglot dialect name mapping
   transpile.py     sqlglot-based transpile wrapper with typed results
   detect.py        Heuristic rule-matching against a raw SQL query
-  cli.py           click CLI: rules / show / transpile / check
+  diff.py          Differential runner: same query, both engine models, row diff
+  gen/
+    schema.py        ColumnType/ColumnSpec/TableSpec + CLI schema string parsing
+    strategies.py     Hypothesis-based row generation (deterministic per seed)
+  engines/
+    duckdb_engine.py  DuckDB table loading + Athena/BigQuery model SQL rewriting
+  cli.py           click CLI: rules / show / transpile / check / diff
   __main__.py      `python -m sql_parity_lab` entry point
 
 docs/
-  RULE_CATALOG.md  Generated from catalog.py -- do not hand-edit
-  screenshots/     Terminal screenshots embedded in the README
+  RULE_CATALOG.md    Generated from catalog.py -- do not hand-edit
+  ENGINE_MODELS.md   Design doc for the DuckDB engine models: scope, how each
+                     rewrite works, what's deliberately not modeled
+  screenshots/       Terminal screenshots embedded in the README
 
 scripts/
   generate_rule_catalog.py   Regenerates docs/RULE_CATALOG.md
@@ -49,9 +57,8 @@ scripts/
   ci.yml           Installs the package and runs the test suite
 ```
 
-Planned additions for later phases (`gen/`, `engines/`, `cost/`,
-`ci_gate/`, `terraform/`) are described below; nothing under those names
-exists yet.
+Planned additions for later phases (`cost/`, `ci_gate/`, `terraform/`)
+are described below; nothing under those names exists yet.
 
 ## Phased build plan
 
@@ -61,15 +68,24 @@ exists yet.
   rule detector, and the `sql-parity-lab` CLI (`rules`, `show`,
   `transpile`, `check`). README, PROGRESS.md, LICENSE, CI workflow,
   generated rule-catalog doc, and terminal preview screenshots.
-- [ ] **Phase 2 -- Differential test-data + local engine models.**
-  Hypothesis-based property test-data generation per SQL type; a DuckDB
-  adapter that runs a query under documented Athena-like and
-  BigQuery-like dialect shims (e.g. DuckDB's own dialect settings plus
-  pre/post-processing to approximate each engine's division, NULL
-  ordering, and array-indexing semantics); a differential runner that
-  executes a query under both models and reports which rows differ and
-  which catalog rule explains why; optional adapters for a local Trino
-  or the BigQuery emulator, used only when installed.
+- [x] **Phase 2 -- Differential test-data + local engine models.**
+  Hypothesis-based property test-data generation (`gen/strategies.py`)
+  for five column types (int, float, string, timestamp, array_int),
+  mixing in the catalog's own edge cases (NULL, zero, negative numbers,
+  boundary timestamps, empty arrays) and deterministic per seed; a
+  DuckDB adapter (`engines/duckdb_engine.py`) that rewrites a parsed
+  query's AST to approximate Athena and BigQuery runtime behavior for
+  the five rules where "same query text, different result" actually
+  holds (R001-R005: integer division, division by zero, CAST rounding,
+  ORDER BY NULL defaults -- see `docs/ENGINE_MODELS.md` for why those
+  five and not the rest of the catalog, and exactly how each rewrite
+  works); a differential runner (`diff.py`) that runs a query under both
+  models against the same generated table and reports which rows (or
+  which whole-query error) diverge; a `sql-parity-lab diff` CLI command
+  that gates like `check` does (exit 1 on divergence). No optional local
+  Trino/BigQuery-emulator adapters were added -- not needed yet since
+  DuckDB alone already covers the five modeled rules; revisit only if a
+  later phase needs a rule the DuckDB shim can't approximate.
 - [ ] **Phase 3 -- Cost model.** Bytes-scanned estimation from table
   statistics/partitioning metadata, Athena per-TB-scanned pricing and
   BigQuery on-demand pricing, partition-pruning awareness, and a
@@ -90,25 +106,35 @@ exists yet.
 
 ## Where to resume
 
-Phase 1 is complete and tested. Start **Phase 2** next:
+Phases 1 and 2 are code-complete; the Phase 1 test suite (72 tests)
+still passes unmodified. Phase 2's new modules (`gen/`, `engines/`,
+`diff.py`, and the `diff` CLI command) are implemented and manually
+verified against real runs (see `docs/ENGINE_MODELS.md` and the CLI
+`--help` output for their documented behavior) but have no tests of
+their own yet -- those are added independently from this plan, the
+README, and the code's own docstrings/`--help` output. Start **Phase 3**
+next:
 
-1. Add `sql_parity_lab/gen/` with Hypothesis strategies for generating
-   small typed tables (int, float, string, timestamp, array columns)
-   plus edge-case values called out in the catalog (NULL, 0, negative
-   numbers, out-of-range array indices, boundary timestamps).
-2. Add `sql_parity_lab/engines/duckdb_engine.py`: load generated data
-   into DuckDB, run a query, and document exactly which DuckDB settings
-   / query rewrites approximate Athena vs. BigQuery semantics for each
-   catalog rule category -- DuckDB does not natively match either
-   engine's defaults, so this shim layer needs its own short design doc
-   before writing code (`docs/ENGINE_MODELS.md`).
-3. Add a `sql_parity_lab/diff.py` differential runner: run the same
-   query through both engine models, diff the result sets row-by-row,
-   and for every differing row try to attach the catalog rule ID that
-   explains the difference.
-4. Wire a new `sql-parity-lab diff` CLI command on top of that runner.
-5. Leave the cost model, CI gate, and Terraform modules for Phases 3-5;
-   do not start them before Phase 2's engine models exist, since the
-   cost model and CI gate will need to call into `diff.py`.
+1. Add `sql_parity_lab/cost/` with a bytes-scanned estimator from table
+   statistics/partitioning metadata (reuse the `TableSpec`/`ColumnSpec`
+   shapes from `gen/schema.py` where they fit, rather than inventing a
+   second schema representation).
+2. Model Athena's per-TB-scanned pricing and BigQuery's on-demand
+   pricing as small, explicit, documented constants (like the rule
+   catalog, these should cite where the published price/rate came from)
+   plus partition-pruning awareness (a query with a partition-key
+   predicate scans less than one without it).
+3. Add a cost-regression comparator between two versions of a query
+   (e.g. before/after a PR diff) that reports the estimated bytes
+   scanned and dollar cost delta on each engine.
+4. Leave the CI gate and Terraform modules for Phases 4-5; the CI gate
+   (Phase 4) will need to call into both `diff.py` (Phase 2) and the
+   Phase 3 cost comparator, so Phase 3 should land first.
+5. Phase 2 scope note for whoever builds the CI gate later: the engine
+   models in `engines/duckdb_engine.py` only cover R001-R005. A query
+   that trips a different catalog rule will report "no divergence" from
+   `diff` even though `check` flags it -- the CI gate should likely call
+   both `check` and `diff` rather than relying on `diff` alone for full
+   catalog coverage. See `docs/ENGINE_MODELS.md` for the full reasoning.
 
 STATUS: IN_PROGRESS

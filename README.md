@@ -30,6 +30,7 @@ sql-parity-lab rules --category arithmetic
 sql-parity-lab show R001
 sql-parity-lab check "SELECT a / b, arr[1] FROM t ORDER BY a"
 sql-parity-lab transpile "SELECT a / b, arr[1] FROM t ORDER BY a" --from athena --to bigquery
+sql-parity-lab diff "SELECT a / b FROM t" --schema "a:int,b:int"
 ```
 
 ## Preview
@@ -65,6 +66,16 @@ exists alongside it:
 
 ![transpile athena to bigquery](docs/screenshots/06-transpile.png)
 
+`sql-parity-lab diff` -- actually running a query against generated test
+data under local Athena/BigQuery engine models and catching a real
+integer-division divergence:
+
+![diff with a divergence](docs/screenshots/07-diff-divergence.png)
+
+`sql-parity-lab diff` on a query the two models execute identically:
+
+![diff with no divergence](docs/screenshots/08-diff-clean.png)
+
 ## How it works
 
 1. **The rule catalog** (`sql_parity_lab/catalog.py`, rendered as
@@ -88,17 +99,30 @@ exists alongside it:
    these traps (integer division, rounding, timestamp semantics) are
    *runtime* differences that no amount of syntax rewriting can paper
    over.
+4. **`sql-parity-lab diff`** goes a step further for the five rules where
+   it's actually possible (R001-R005: integer division, division by
+   zero, CAST rounding, and the two `ORDER BY` NULL-default rules): it
+   generates a small typed table with [Hypothesis](https://hypothesis.readthedocs.io/),
+   loads it into an in-memory [DuckDB](https://duckdb.org/) database, and
+   runs the query twice -- once rewritten to approximate Athena's runtime
+   behavior, once rewritten to approximate BigQuery's -- then reports
+   exactly which generated rows produced a different result on each
+   model. See [`docs/ENGINE_MODELS.md`](docs/ENGINE_MODELS.md) for the
+   design: why only those five rules, and how each rewrite works.
 
 ### What this is not
 
 **`sql-parity-lab` does not run your query against a real Athena or
-BigQuery account.** Every rule in the catalog and every match `check`
-reports comes from the documented, catalog-encoded behavior of each
-engine, not from live execution. `check` is a heuristic: it recognizes
-syntactic *shapes* (a bare `/`, an unqualified `ORDER BY`, a call to
-`APPROX_DISTINCT`) that the catalog says are worth a second look -- it
-cannot see a column's declared type, so a match is "go read this rule
-and confirm," not proof that the query is broken.
+BigQuery account.** Every rule in the catalog, every match `check`
+reports, and every model `diff` runs comes from the documented,
+catalog-encoded behavior of each engine (or, for `diff`, a DuckDB
+approximation of it), not from live execution. `check` is a heuristic:
+it recognizes syntactic *shapes* (a bare `/`, an unqualified `ORDER BY`,
+a call to `APPROX_DISTINCT`) that the catalog says are worth a second
+look -- it cannot see a column's declared type, so a match is "go read
+this rule and confirm," not proof that the query is broken. `diff` is a
+closer approximation for the rules it covers, but DuckDB is still not
+Athena or BigQuery; see `docs/ENGINE_MODELS.md` for its known blind spots.
 
 A planned, explicitly opt-in **manual real-engine profile** will let a
 user with their own AWS/GCP credentials verify a specific catalog rule
@@ -114,6 +138,7 @@ sql-parity-lab rules [--category CATEGORY]
 sql-parity-lab show RULE_ID
 sql-parity-lab transpile SQL [--file PATH] [--from {athena,bigquery}] [--to {athena,bigquery}]
 sql-parity-lab check SQL [--file PATH] [--engine {athena,bigquery}]
+sql-parity-lab diff SQL --schema "col:type,..." [--file PATH] [--rows N] [--seed N] [--source {athena,bigquery}]
 ```
 
 - `rules` lists every catalog rule (id, severity, category, title);
@@ -126,6 +151,15 @@ sql-parity-lab check SQL [--file PATH] [--engine {athena,bigquery}]
 - `check` reads SQL the same way and prints every catalog rule it might
   touch with a one-line reason for the match; it exits `1` if anything
   matched and `0` otherwise, so it can gate a CI step on its own.
+- `diff` generates `--rows` rows (default 20; `--seed` makes the
+  generated data reproducible) for a table named `t` with the given
+  `--schema` (comma-separated `column:type` pairs; types are `int`,
+  `float`, `string`, `timestamp`, `array_int`), runs the query under both
+  engine models, and prints every row where they disagree. It exits `1`
+  on any divergence and `0` otherwise, so it can also gate a CI step.
+  Only R001-R005 are modeled (see `docs/ENGINE_MODELS.md`); a query
+  outside that shape runs identically on both models and reports no
+  divergence.
 
 ## Status
 
