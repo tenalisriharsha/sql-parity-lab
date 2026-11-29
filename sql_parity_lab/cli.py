@@ -13,6 +13,9 @@ import click
 from sql_parity_lab.catalog import CATEGORIES, RULES, get_rule
 from sql_parity_lab.detect import detect_rules
 from sql_parity_lab.dialects import SUPPORTED_ENGINES, UnsupportedEngineError
+from sql_parity_lab.diff import run_diff
+from sql_parity_lab.engines.duckdb_engine import ModelError
+from sql_parity_lab.gen.schema import parse_schema
 from sql_parity_lab.transpile import transpile_sql
 
 
@@ -102,6 +105,62 @@ def check_cmd(sql: str | None, file: str | None, engine: str) -> None:
         click.echo(f"  {match.reason}")
         click.echo(f"  see: sql-parity-lab show {match.rule.id}\n")
     sys.exit(1)
+
+
+@main.command("diff")
+@click.argument("sql", required=False)
+@click.option("--file", "-f", type=click.Path(exists=True, dir_okay=False), help="Read SQL from a file instead of the argument.")
+@click.option(
+    "--schema",
+    required=True,
+    help="Table schema as 'col:type,col:type,...'. Types: int, float, string, timestamp, array_int. The table is always named 't'.",
+)
+@click.option("--rows", default=20, show_default=True, help="Number of generated rows to test against.")
+@click.option("--seed", default=0, show_default=True, help="Seed for the row generator; same seed, same rows.")
+@click.option("--source", type=click.Choice(SUPPORTED_ENGINES), default="athena", show_default=True, help="Dialect to parse SQL as before modeling both engines.")
+def diff_cmd(sql: str | None, file: str | None, schema: str, rows: int, seed: int, source: str) -> None:
+    """Run a query against generated data under local Athena/BigQuery engine models and diff the results.
+
+    Unlike `check`, which flags that a query might trip a rule, `diff`
+    actually executes it (on DuckDB, approximating each engine's runtime
+    behavior -- see docs/ENGINE_MODELS.md) and shows where the two models'
+    results genuinely disagree. Only covers R001-R005 (integer division,
+    division by zero, CAST rounding, and ORDER BY NULL defaults); see the
+    design doc for why the rest of the catalog isn't modeled this way.
+
+    Exits with status 1 if the two models disagree, 0 otherwise, so this
+    command can gate a CI step on its own.
+    """
+    query = _read_sql(sql, file)
+    try:
+        table = parse_schema(schema)
+        result = run_diff(query, table, n_rows=rows, seed=seed, source_engine=source)
+    except (ModelError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if result.applicable_rule_ids:
+        click.echo(f"Candidate rules for this query: {', '.join(result.applicable_rule_ids)}")
+    else:
+        click.echo("No candidate rules for this query shape (R001-R005); the two models will run it identically.")
+    click.echo(f"Generated {result.row_count} row(s) for table 't' (schema: {schema}, seed: {seed}).\n")
+
+    if result.athena_error and result.bigquery_error:
+        click.echo("Both models raised an error -- the engines agree this query errors:")
+        click.echo(f"  athena model:   {result.athena_error}")
+        click.echo(f"  bigquery model: {result.bigquery_error}")
+    elif result.athena_error or result.bigquery_error:
+        click.echo("Only one model raised an error -- this is itself a parity divergence:")
+        click.echo(f"  athena model:   {result.athena_error or 'no error'}")
+        click.echo(f"  bigquery model: {result.bigquery_error or 'no error'}")
+    elif not result.row_diffs:
+        click.echo("No divergence: both models returned identical results for every generated row.")
+    else:
+        click.echo(f"{len(result.row_diffs)} of {result.row_count} row(s) diverged:\n")
+        for row_diff in result.row_diffs:
+            click.echo(f"  row {row_diff.row_index}: athena={row_diff.athena_row}  bigquery={row_diff.bigquery_row}")
+
+    if result.diverges:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
