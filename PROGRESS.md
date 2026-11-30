@@ -40,13 +40,19 @@ sql_parity_lab/
     strategies.py     Hypothesis-based row generation (deterministic per seed)
   engines/
     duckdb_engine.py  DuckDB table loading + Athena/BigQuery model SQL rewriting
-  cli.py           click CLI: rules / show / transpile / check / diff
+  cost/
+    pricing.py        Athena/BigQuery per-TB on-demand pricing constants + cost math
+    estimator.py      TableStats + bytes-scanned estimate (column + partition pruning)
+    compare.py        Before/after cost-regression comparator between two queries
+  cli.py           click CLI: rules / show / transpile / check / diff / cost / cost-diff
   __main__.py      `python -m sql_parity_lab` entry point
 
 docs/
   RULE_CATALOG.md    Generated from catalog.py -- do not hand-edit
   ENGINE_MODELS.md   Design doc for the DuckDB engine models: scope, how each
                      rewrite works, what's deliberately not modeled
+  COST_MODEL.md      Design doc for the cost model: pricing sources, what the
+                     bytes-scanned estimate models, what's deliberately not modeled
   screenshots/       Terminal screenshots embedded in the README
 
 scripts/
@@ -86,10 +92,21 @@ are described below; nothing under those names exists yet.
   Trino/BigQuery-emulator adapters were added -- not needed yet since
   DuckDB alone already covers the five modeled rules; revisit only if a
   later phase needs a rule the DuckDB shim can't approximate.
-- [ ] **Phase 3 -- Cost model.** Bytes-scanned estimation from table
-  statistics/partitioning metadata, Athena per-TB-scanned pricing and
-  BigQuery on-demand pricing, partition-pruning awareness, and a
-  cost-regression comparator between two versions of a query.
+- [x] **Phase 3 -- Cost model.** `sql_parity_lab/cost/pricing.py` hardcodes
+  Athena's $5.00/TB and BigQuery's $6.25/TiB on-demand rates (cited from
+  each provider's pricing page) as pure functions from bytes scanned to
+  dollars. `cost/estimator.py` builds `TableStats` on top of the existing
+  `gen/schema.py` `TableSpec`/`ColumnSpec` shapes (row count, per-column
+  average bytes, optional partition column/count) and estimates bytes
+  scanned for a query by modeling column pruning (only referenced columns,
+  anywhere in the query, are billed) and a narrow, documented form of
+  partition pruning (a top-level equality predicate on the declared
+  partition column). `cost/compare.py` adds a before/after cost-regression
+  comparator with a percentage-growth threshold. New `sql-parity-lab cost`
+  and `cost-diff` CLI commands expose both (the latter gates like `check`/
+  `diff` do: exit 1 on a regression past `--threshold-pct`). See
+  `docs/COST_MODEL.md` for the full design and what's deliberately not
+  modeled (row-group-level pruning, join fan-out, compression).
 - [ ] **Phase 4 -- CI gate.** A CLI subcommand and GitHub Action that run
   the detector and cost model against the queries changed in a PR and
   fail the build on a newly introduced parity trap or a cost regression
@@ -106,35 +123,39 @@ are described below; nothing under those names exists yet.
 
 ## Where to resume
 
-Phases 1 and 2 are code-complete; the Phase 1 test suite (72 tests)
-still passes unmodified. Phase 2's new modules (`gen/`, `engines/`,
-`diff.py`, and the `diff` CLI command) are implemented and manually
-verified against real runs (see `docs/ENGINE_MODELS.md` and the CLI
-`--help` output for their documented behavior) but have no tests of
-their own yet -- those are added independently from this plan, the
-README, and the code's own docstrings/`--help` output. Start **Phase 3**
-next:
+Phases 1-3 are code-complete; the test suite (169 tests as of the last
+tester pass) still passes unmodified. Phase 3's new modules (`cost/` and
+the `cost`/`cost-diff` CLI commands) are implemented and manually verified
+against real runs (see `docs/COST_MODEL.md` and the CLI `--help` output
+for their documented behavior) but have no tests of their own yet --
+those are added independently from this plan, the README, and the code's
+own docstrings/`--help` output. Start **Phase 4** next:
 
-1. Add `sql_parity_lab/cost/` with a bytes-scanned estimator from table
-   statistics/partitioning metadata (reuse the `TableSpec`/`ColumnSpec`
-   shapes from `gen/schema.py` where they fit, rather than inventing a
-   second schema representation).
-2. Model Athena's per-TB-scanned pricing and BigQuery's on-demand
-   pricing as small, explicit, documented constants (like the rule
-   catalog, these should cite where the published price/rate came from)
-   plus partition-pruning awareness (a query with a partition-key
-   predicate scans less than one without it).
-3. Add a cost-regression comparator between two versions of a query
-   (e.g. before/after a PR diff) that reports the estimated bytes
-   scanned and dollar cost delta on each engine.
-4. Leave the CI gate and Terraform modules for Phases 4-5; the CI gate
-   (Phase 4) will need to call into both `diff.py` (Phase 2) and the
-   Phase 3 cost comparator, so Phase 3 should land first.
-5. Phase 2 scope note for whoever builds the CI gate later: the engine
-   models in `engines/duckdb_engine.py` only cover R001-R005. A query
-   that trips a different catalog rule will report "no divergence" from
-   `diff` even though `check` flags it -- the CI gate should likely call
-   both `check` and `diff` rather than relying on `diff` alone for full
-   catalog coverage. See `docs/ENGINE_MODELS.md` for the full reasoning.
+1. Add a `sql-parity-lab ci-gate` CLI command (and/or a
+   `sql_parity_lab/ci_gate/` module if the logic grows beyond a thin CLI
+   wrapper) that runs `detect.check_rules` and `diff.run_diff` against the
+   query/queries changed in a PR, plus `cost.compare.compare_cost` for a
+   before/after cost regression, and fails (exit 1) if either a parity
+   trap is newly introduced or the cost regression exceeds a configurable
+   threshold.
+2. Per the Phase 2 scope note below, call both `check` and `diff` (not
+   `diff` alone) for parity coverage, since `diff.py`'s engine models only
+   cover R001-R005.
+3. Add a GitHub Action (`.github/workflows/`) that wires the new CLI
+   command into a PR check, documented in the README alongside the
+   existing CI workflow.
+4. Leave Terraform modules for Phase 5.
+5. Phase 2 scope note, still relevant for the CI gate: the engine models
+   in `engines/duckdb_engine.py` only cover R001-R005. A query that trips
+   a different catalog rule will report "no divergence" from `diff` even
+   though `check` flags it -- the CI gate should call both `check` and
+   `diff` rather than relying on `diff` alone for full catalog coverage.
+   See `docs/ENGINE_MODELS.md` for the full reasoning.
+6. Phase 3 scope note for the CI gate: the cost estimator needs real
+   `--row-count`/`--avg-bytes`/partition info supplied by the caller --
+   it has no way to discover a real table's statistics on its own (by
+   design; see `docs/COST_MODEL.md`), so the CI gate will need a way for
+   a repo to declare its own tables' stats (e.g. a small config file) if
+   it's going to run unattended.
 
 STATUS: IN_PROGRESS
