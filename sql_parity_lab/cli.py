@@ -11,6 +11,8 @@ import sys
 import click
 
 from sql_parity_lab.catalog import CATEGORIES, RULES, get_rule
+from sql_parity_lab.cost.compare import compare_cost
+from sql_parity_lab.cost.estimator import build_table_stats, estimate_cost
 from sql_parity_lab.detect import detect_rules
 from sql_parity_lab.dialects import SUPPORTED_ENGINES, UnsupportedEngineError
 from sql_parity_lab.diff import run_diff
@@ -28,6 +30,25 @@ def _read_sql(sql: str | None, file: str | None) -> str:
     if not sys.stdin.isatty():
         return sys.stdin.read()
     raise click.UsageError("Provide SQL as an argument, with --file, or piped on stdin.")
+
+
+def _parse_avg_bytes(spec: str | None) -> dict[str, int]:
+    if not spec:
+        return {}
+    overrides: dict[str, int] = {}
+    for raw_entry in spec.split(","):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        if "=" not in entry:
+            raise click.UsageError(f"Malformed --avg-bytes entry {entry!r}; expected 'column=bytes'.")
+        name, _, value = entry.partition("=")
+        name = name.strip()
+        try:
+            overrides[name] = int(value.strip())
+        except ValueError as exc:
+            raise click.UsageError(f"Malformed --avg-bytes entry {entry!r}: {exc}") from exc
+    return overrides
 
 
 @click.group()
@@ -161,6 +182,106 @@ def diff_cmd(sql: str | None, file: str | None, schema: str, rows: int, seed: in
 
     if result.diverges:
         sys.exit(1)
+
+
+_SCHEMA_HELP = "Table schema as 'col:type,col:type,...'. Types: int, float, string, timestamp, array_int. The table is always named 't'."
+_AVG_BYTES_HELP = "Average on-disk bytes per value for specific columns, as 'col=bytes,...'. Columns not listed use a documented default for their type (see docs/COST_MODEL.md)."
+
+
+@main.command("cost")
+@click.argument("sql", required=False)
+@click.option("--file", "-f", type=click.Path(exists=True, dir_okay=False), help="Read SQL from a file instead of the argument.")
+@click.option("--schema", required=True, help=_SCHEMA_HELP)
+@click.option("--row-count", required=True, type=int, help="Total row count of the real table being modeled.")
+@click.option("--avg-bytes", default=None, help=_AVG_BYTES_HELP)
+@click.option("--partition-column", default=None, help="Column the table is partitioned on, if any.")
+@click.option("--partitions", default=1, show_default=True, help="Number of partitions, used for pruning when --partition-column is set.")
+@click.option("--source", type=click.Choice(SUPPORTED_ENGINES), default="athena", show_default=True, help="Dialect to parse SQL as.")
+def cost_cmd(
+    sql: str | None,
+    file: str | None,
+    schema: str,
+    row_count: int,
+    avg_bytes: str | None,
+    partition_column: str | None,
+    partitions: int,
+    source: str,
+) -> None:
+    """Estimate bytes scanned and dollar cost for a query on both Athena and BigQuery.
+
+    Models column pruning (only referenced columns are billed) and a narrow
+    form of partition pruning (an equality predicate on --partition-column).
+    See docs/COST_MODEL.md for exactly what is and isn't modeled.
+    """
+    query = _read_sql(sql, file)
+    try:
+        table = parse_schema(schema)
+        stats = build_table_stats(
+            table,
+            row_count,
+            avg_bytes=_parse_avg_bytes(avg_bytes),
+            partition_column=partition_column,
+            partition_count=partitions,
+        )
+        result = estimate_cost(query, stats, source_engine=source)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    click.echo(f"Referenced column(s): {', '.join(result.referenced_columns) or '(none)'}")
+    if partition_column:
+        click.echo(f"Partition pruned: {result.partition_pruned} (partition column: {partition_column}, {partitions} partition(s))")
+    click.echo(f"Estimated bytes scanned: {result.bytes_scanned:,}")
+    click.echo(f"  Athena:    ${result.athena_usd:.6f}")
+    click.echo(f"  BigQuery:  ${result.bigquery_usd:.6f}")
+
+
+@main.command("cost-diff")
+@click.argument("before_sql")
+@click.argument("after_sql")
+@click.option("--schema", required=True, help=_SCHEMA_HELP)
+@click.option("--row-count", required=True, type=int, help="Total row count of the real table being modeled.")
+@click.option("--avg-bytes", default=None, help=_AVG_BYTES_HELP)
+@click.option("--partition-column", default=None, help="Column the table is partitioned on, if any.")
+@click.option("--partitions", default=1, show_default=True, help="Number of partitions, used for pruning when --partition-column is set.")
+@click.option("--source", type=click.Choice(SUPPORTED_ENGINES), default="athena", show_default=True, help="Dialect to parse both queries as.")
+@click.option("--threshold-pct", default=0.0, show_default=True, help="Fail only if bytes scanned grow by more than this percentage.")
+def cost_diff_cmd(
+    before_sql: str,
+    after_sql: str,
+    schema: str,
+    row_count: int,
+    avg_bytes: str | None,
+    partition_column: str | None,
+    partitions: int,
+    source: str,
+    threshold_pct: float,
+) -> None:
+    """Compare the estimated cost of two versions of a query (e.g. before/after a PR edit).
+
+    Exits with status 1 if bytes scanned grow by more than --threshold-pct,
+    0 otherwise, so this command can gate a CI step on a cost regression.
+    """
+    try:
+        table = parse_schema(schema)
+        stats = build_table_stats(
+            table,
+            row_count,
+            avg_bytes=_parse_avg_bytes(avg_bytes),
+            partition_column=partition_column,
+            partition_count=partitions,
+        )
+        comparison = compare_cost(before_sql, after_sql, stats, source_engine=source)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    click.echo(f"Before: {comparison.before.bytes_scanned:,} bytes scanned (athena ${comparison.before.athena_usd:.6f}, bigquery ${comparison.before.bigquery_usd:.6f})")
+    click.echo(f"After:  {comparison.after.bytes_scanned:,} bytes scanned (athena ${comparison.after.athena_usd:.6f}, bigquery ${comparison.after.bigquery_usd:.6f})")
+    click.echo(f"Delta:  {comparison.bytes_delta:+,} bytes (athena {comparison.athena_usd_delta:+.6f}, bigquery {comparison.bigquery_usd_delta:+.6f})")
+
+    if comparison.is_regression(threshold_pct=threshold_pct):
+        click.echo(f"\nCost regression: bytes scanned grew by more than {threshold_pct}%.")
+        sys.exit(1)
+    click.echo("\nNo cost regression beyond threshold.")
 
 
 if __name__ == "__main__":
