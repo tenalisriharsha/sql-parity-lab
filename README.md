@@ -31,6 +31,7 @@ sql-parity-lab show R001
 sql-parity-lab check "SELECT a / b, arr[1] FROM t ORDER BY a"
 sql-parity-lab transpile "SELECT a / b, arr[1] FROM t ORDER BY a" --from athena --to bigquery
 sql-parity-lab diff "SELECT a / b FROM t" --schema "a:int,b:int"
+sql-parity-lab cost "SELECT a, b FROM t WHERE dt = '2024-01-01'" --schema "a:int,b:int,dt:string" --row-count 1000000 --partition-column dt --partitions 365
 ```
 
 ## Preview
@@ -76,6 +77,17 @@ integer-division divergence:
 
 ![diff with no divergence](docs/screenshots/08-diff-clean.png)
 
+`sql-parity-lab cost` -- estimating bytes scanned and dollar cost on each
+engine, modeling both column pruning and partition pruning:
+
+![cost with column and partition pruning](docs/screenshots/09-cost.png)
+
+`sql-parity-lab cost-diff` -- comparing two versions of a query and
+flagging a cost regression (here, dropping a `WHERE` clause and switching
+to `SELECT *` scans 4x more bytes):
+
+![cost-diff flagging a regression](docs/screenshots/10-cost-diff-regression.png)
+
 ## How it works
 
 1. **The rule catalog** (`sql_parity_lab/catalog.py`, rendered as
@@ -109,6 +121,15 @@ integer-division divergence:
    exactly which generated rows produced a different result on each
    model. See [`docs/ENGINE_MODELS.md`](docs/ENGINE_MODELS.md) for the
    design: why only those five rules, and how each rewrite works.
+5. **`sql-parity-lab cost`** estimates how many bytes a query would scan
+   on each engine -- and what that costs under each engine's published
+   on-demand rate -- from declared table statistics (row count, optional
+   partitioning), modeling column pruning (only referenced columns are
+   billed) and a narrow, documented form of partition pruning.
+   **`cost-diff`** compares two versions of a query the same way and can
+   gate a CI step on a cost regression. See
+   [`docs/COST_MODEL.md`](docs/COST_MODEL.md) for the pricing sources and
+   exactly what is and isn't modeled.
 
 ### What this is not
 
@@ -123,6 +144,10 @@ look -- it cannot see a column's declared type, so a match is "go read
 this rule and confirm," not proof that the query is broken. `diff` is a
 closer approximation for the rules it covers, but DuckDB is still not
 Athena or BigQuery; see `docs/ENGINE_MODELS.md` for its known blind spots.
+`cost`/`cost-diff` estimate bytes scanned and dollar cost statically, from
+declared table statistics -- not by running anything against a real
+account or warehouse; see `docs/COST_MODEL.md` for exactly what the
+estimate does and doesn't account for.
 
 A planned, explicitly opt-in **manual real-engine profile** will let a
 user with their own AWS/GCP credentials verify a specific catalog rule
@@ -139,6 +164,8 @@ sql-parity-lab show RULE_ID
 sql-parity-lab transpile SQL [--file PATH] [--from {athena,bigquery}] [--to {athena,bigquery}]
 sql-parity-lab check SQL [--file PATH] [--engine {athena,bigquery}]
 sql-parity-lab diff SQL --schema "col:type,..." [--file PATH] [--rows N] [--seed N] [--source {athena,bigquery}]
+sql-parity-lab cost SQL --schema "col:type,..." --row-count N [--file PATH] [--avg-bytes "col=bytes,..."] [--partition-column COL] [--partitions N] [--source {athena,bigquery}]
+sql-parity-lab cost-diff BEFORE_SQL AFTER_SQL --schema "col:type,..." --row-count N [--avg-bytes "col=bytes,..."] [--partition-column COL] [--partitions N] [--source {athena,bigquery}] [--threshold-pct PCT]
 ```
 
 - `rules` lists every catalog rule (id, severity, category, title);
@@ -160,6 +187,16 @@ sql-parity-lab diff SQL --schema "col:type,..." [--file PATH] [--rows N] [--seed
   Only R001-R005 are modeled (see `docs/ENGINE_MODELS.md`); a query
   outside that shape runs identically on both models and reports no
   divergence.
+- `cost` estimates bytes scanned and dollar cost on both engines for a
+  table named `t` with `--row-count` total rows and the given `--schema`.
+  `--avg-bytes` overrides the default per-type byte-width estimate for
+  specific columns; `--partition-column`/`--partitions` model partition
+  pruning for a query with a matching equality predicate. See
+  `docs/COST_MODEL.md` for exactly what's modeled.
+- `cost-diff` runs the same estimate for two versions of a query and
+  reports the bytes/dollar delta between them; it exits `1` if bytes
+  scanned grew by more than `--threshold-pct` (default `0`, i.e. any
+  growth at all) and `0` otherwise, so it can also gate a CI step.
 
 ## Status
 

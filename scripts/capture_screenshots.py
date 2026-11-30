@@ -179,6 +179,37 @@ SHOTS = [
             "10",
         ],
     },
+    {
+        "name": "09-cost",
+        "title": "sql-parity-lab cost (column + partition pruning)",
+        "cmd": [
+            "sql-parity-lab",
+            "cost",
+            "SELECT a, b FROM t WHERE dt = '2024-01-01' AND b > 1",
+            "--schema",
+            "a:int,b:int,c:string,dt:string",
+            "--row-count",
+            "1000000",
+            "--partition-column",
+            "dt",
+            "--partitions",
+            "365",
+        ],
+    },
+    {
+        "name": "10-cost-diff-regression",
+        "title": "sql-parity-lab cost-diff (flagging a regression)",
+        "cmd": [
+            "sql-parity-lab",
+            "cost-diff",
+            "SELECT a FROM t",
+            "SELECT * FROM t",
+            "--schema",
+            "a:int,b:int,c:string",
+            "--row-count",
+            "1000000",
+        ],
+    },
 ]
 
 
