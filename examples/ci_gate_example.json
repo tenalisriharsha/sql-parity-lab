@@ -1,0 +1,31 @@
+{
+  "tables": {
+    "orders": {
+      "schema": "a:int,b:int,dt:string",
+      "row_count": 1000000,
+      "partition_column": "dt",
+      "partitions": 365
+    },
+    "ratios": {
+      "schema": "x:int,a:int,b:int",
+      "row_count": 1000
+    }
+  },
+  "queries": [
+    {
+      "name": "reorder_columns",
+      "table": "orders",
+      "before_sql": "SELECT a, b FROM t WHERE dt = '2024-01-01'",
+      "after_sql": "SELECT b, a FROM t WHERE dt = '2024-01-01' AND a > 0",
+      "threshold_pct": 10
+    },
+    {
+      "name": "add_filter",
+      "table": "ratios",
+      "before_sql": "SELECT x FROM t",
+      "after_sql": "SELECT x FROM t WHERE x > 0",
+      "rows": 30,
+      "seed": 1
+    }
+  ]
+}

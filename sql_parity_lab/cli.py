@@ -11,6 +11,7 @@ import sys
 import click
 
 from sql_parity_lab.catalog import CATEGORIES, RULES, get_rule
+from sql_parity_lab.ci_gate import GateQueryResult, load_gate_config, run_gate_config, run_gate_query
 from sql_parity_lab.cost.compare import compare_cost
 from sql_parity_lab.cost.estimator import build_table_stats, estimate_cost
 from sql_parity_lab.detect import detect_rules
@@ -282,6 +283,135 @@ def cost_diff_cmd(
         click.echo(f"\nCost regression: bytes scanned grew by more than {threshold_pct}%.")
         sys.exit(1)
     click.echo("\nNo cost regression beyond threshold.")
+
+
+def _echo_gate_result(result: GateQueryResult) -> None:
+    click.echo(f"== {result.name} ==")
+    for error in result.errors:
+        click.echo(f"  error: {error}")
+    if result.new_rule_ids:
+        click.echo(f"  newly introduced parity trap(s): {', '.join(result.new_rule_ids)}")
+    else:
+        click.echo("  no newly introduced parity traps.")
+
+    if result.diff_before is None or result.diff_after is None:
+        click.echo("  engine-model divergence: not checked (no table/row-count supplied).")
+    elif result.newly_diverges:
+        click.echo("  engine-model divergence: NEWLY introduced (models agreed before, disagree after).")
+    elif result.diff_after.diverges:
+        click.echo("  engine-model divergence: present before and after this change (not newly introduced).")
+    else:
+        click.echo("  engine-model divergence: none.")
+
+    if result.cost is None:
+        click.echo("  cost regression: not checked (no table/row-count supplied).")
+    else:
+        comparison = result.cost
+        click.echo(
+            f"  cost: {comparison.before.bytes_scanned:,} -> {comparison.after.bytes_scanned:,} bytes scanned "
+            f"({comparison.bytes_delta:+,} delta)"
+        )
+        if result.cost_regression:
+            click.echo(f"  cost regression: yes (threshold {result.cost_threshold_pct}%).")
+        else:
+            click.echo("  cost regression: no.")
+
+    click.echo(f"  verdict: {'PASS' if result.passed else 'FAIL'}\n")
+
+
+@main.command("ci-gate")
+@click.argument("before_sql", required=False)
+@click.argument("after_sql", required=False)
+@click.option("--config", type=click.Path(exists=True, dir_okay=False), default=None, help="Path to a JSON ci-gate config file declaring one or more before/after query pairs; see docs/CI_GATE.md. Mutually exclusive with the positional SQL arguments.")
+@click.option("--schema", default=None, help=_SCHEMA_HELP + " Required for the divergence/cost signals when not using --config.")
+@click.option("--row-count", default=None, type=int, help="Total row count of the real table being modeled. Required for the divergence/cost signals when not using --config.")
+@click.option("--avg-bytes", default=None, help=_AVG_BYTES_HELP)
+@click.option("--partition-column", default=None, help="Column the table is partitioned on, if any.")
+@click.option("--partitions", default=1, show_default=True, help="Number of partitions, used for pruning when --partition-column is set.")
+@click.option("--rows", default=20, show_default=True, help="Number of generated rows to test against for the divergence signal.")
+@click.option("--seed", default=0, show_default=True, help="Seed for the row generator; same seed, same rows.")
+@click.option("--source", type=click.Choice(SUPPORTED_ENGINES), default="athena", show_default=True, help="Dialect to parse both queries as.")
+@click.option("--threshold-pct", default=0.0, show_default=True, help="Fail only if bytes scanned grow by more than this percentage.")
+def ci_gate_cmd(
+    before_sql: str | None,
+    after_sql: str | None,
+    config: str | None,
+    schema: str | None,
+    row_count: int | None,
+    avg_bytes: str | None,
+    partition_column: str | None,
+    partitions: int,
+    rows: int,
+    seed: int,
+    source: str,
+    threshold_pct: float,
+) -> None:
+    """Gate a change on parity traps, engine-model divergence, and cost regressions, together.
+
+    Combines `check` (parity rules), `diff` (engine-model divergence,
+    R001-R005 only), and `cost-diff` (bytes-scanned regression) into one
+    verdict per query, comparing BEFORE_SQL against AFTER_SQL and flagging
+    only what the change newly introduces -- not a trap, divergence, or
+    cost the query already had before the change.
+
+    Two ways to invoke it:
+
+    \b
+      sql-parity-lab ci-gate BEFORE_SQL AFTER_SQL --schema "..." --row-count N [...]
+      sql-parity-lab ci-gate --config path/to/ci-gate.json
+
+    `--config` runs every query pair declared in the file (the shape meant
+    for unattended CI use, since the cost/divergence signals need real
+    table statistics this tool cannot discover on its own -- see
+    docs/CI_GATE.md) and is mutually exclusive with the positional
+    arguments and the other options.
+
+    Exits with status 1 if any query's verdict is FAIL, 0 otherwise, so
+    this command can gate a CI step on its own.
+    """
+    if config:
+        if before_sql or after_sql or schema or row_count is not None:
+            raise click.UsageError("--config is mutually exclusive with the positional SQL arguments and --schema/--row-count.")
+        try:
+            gate_config = load_gate_config(config)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        if not gate_config.queries:
+            raise click.ClickException(f"{config}: no queries declared.")
+        results = run_gate_config(gate_config)
+    else:
+        if not before_sql or not after_sql:
+            raise click.UsageError("Provide BEFORE_SQL and AFTER_SQL, or use --config.")
+        if bool(schema) != (row_count is not None):
+            raise click.UsageError("--schema and --row-count must be given together (or both omitted for a parity-only check).")
+        table = None
+        if schema:
+            try:
+                table = parse_schema(schema)
+            except ValueError as exc:
+                raise click.ClickException(str(exc)) from exc
+        results = [
+            run_gate_query(
+                name="query",
+                before_sql=before_sql,
+                after_sql=after_sql,
+                table=table,
+                row_count=row_count,
+                avg_bytes=_parse_avg_bytes(avg_bytes),
+                partition_column=partition_column,
+                partitions=partitions,
+                rows=rows,
+                seed=seed,
+                source_engine=source,
+                threshold_pct=threshold_pct,
+            )
+        ]
+
+    for result in results:
+        _echo_gate_result(result)
+
+    if any(not result.passed for result in results):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

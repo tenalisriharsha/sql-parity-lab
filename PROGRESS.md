@@ -44,7 +44,10 @@ sql_parity_lab/
     pricing.py        Athena/BigQuery per-TB on-demand pricing constants + cost math
     estimator.py      TableStats + bytes-scanned estimate (column + partition pruning)
     compare.py        Before/after cost-regression comparator between two queries
-  cli.py           click CLI: rules / show / transpile / check / diff / cost / cost-diff
+  ci_gate.py       Combines check/diff/cost-diff into one before/after pass/fail
+                   verdict per query; JSON config loader for unattended use
+  cli.py           click CLI: rules / show / transpile / check / diff / cost /
+                   cost-diff / ci-gate
   __main__.py      `python -m sql_parity_lab` entry point
 
 docs/
@@ -53,7 +56,12 @@ docs/
                      rewrite works, what's deliberately not modeled
   COST_MODEL.md      Design doc for the cost model: pricing sources, what the
                      bytes-scanned estimate models, what's deliberately not modeled
+  CI_GATE.md         Design doc for the CI gate: the three signals, "newly
+                     introduced" semantics, config file format, what's out of scope
   screenshots/       Terminal screenshots embedded in the README
+
+examples/
+  ci_gate_example.json   Runnable example config for `ci-gate --config`
 
 scripts/
   generate_rule_catalog.py   Regenerates docs/RULE_CATALOG.md
@@ -61,10 +69,11 @@ scripts/
 
 .github/workflows/
   ci.yml           Installs the package and runs the test suite
+  ci-gate.yml      Smoke-tests `ci-gate --config examples/ci_gate_example.json`
 ```
 
-Planned additions for later phases (`cost/`, `ci_gate/`, `terraform/`)
-are described below; nothing under those names exists yet.
+Planned additions for later phases (`terraform/`) are described below;
+nothing under that name exists yet.
 
 ## Phased build plan
 
@@ -107,10 +116,25 @@ are described below; nothing under those names exists yet.
   `diff` do: exit 1 on a regression past `--threshold-pct`). See
   `docs/COST_MODEL.md` for the full design and what's deliberately not
   modeled (row-group-level pruning, join fan-out, compression).
-- [ ] **Phase 4 -- CI gate.** A CLI subcommand and GitHub Action that run
-  the detector and cost model against the queries changed in a PR and
-  fail the build on a newly introduced parity trap or a cost regression
-  above a configurable threshold.
+- [x] **Phase 4 -- CI gate.** `sql_parity_lab/ci_gate.py` combines three
+  existing signals -- `detect.detect_rules` (parity), `diff.run_diff`
+  (engine-model divergence, R001-R005 only), and `cost.compare.compare_cost`
+  (bytes-scanned regression) -- into one pass/fail verdict per query,
+  comparing the query's text before and after a change and flagging only
+  what the change *newly* introduces (a rule id absent before and present
+  after, a divergence absent before and present after, or cost growth past
+  a threshold), the same before/after semantics `cost-diff` already
+  established in Phase 3. The new `sql-parity-lab ci-gate` CLI command
+  runs either one ad hoc before/after query pair (CLI flags, mirroring
+  `cost-diff`) or every query pair declared in a JSON config file
+  (`--config`, the shape meant for unattended use, since the divergence/
+  cost signals need real table statistics this tool cannot discover on its
+  own). `examples/ci_gate_example.json` is a runnable, checked-in example
+  (passes as-is); `.github/workflows/ci-gate.yml` runs it on every push/PR
+  as a smoke test. See `docs/CI_GATE.md` for the full design, the config
+  file format, and what's explicitly out of scope -- most importantly,
+  this tool does not extract "the queries that changed" from a PR diff on
+  its own; the caller always supplies explicit before/after SQL text.
 - [ ] **Phase 5 -- Terraform modules.** An Athena workgroup + Glue
   catalog module and a BigQuery dataset module, validated with
   `terraform fmt -check`, `terraform validate`, and mocked-provider
@@ -123,39 +147,45 @@ are described below; nothing under those names exists yet.
 
 ## Where to resume
 
-Phases 1-3 are code-complete; the test suite (169 tests as of the last
-tester pass) still passes unmodified. Phase 3's new modules (`cost/` and
-the `cost`/`cost-diff` CLI commands) are implemented and manually verified
-against real runs (see `docs/COST_MODEL.md` and the CLI `--help` output
-for their documented behavior) but have no tests of their own yet --
-those are added independently from this plan, the README, and the code's
-own docstrings/`--help` output. Start **Phase 4** next:
+Phases 1-4 are code-complete; the test suite (254 tests as of the last
+tester pass, before Phase 4's own tests are added) still passes
+unmodified. Phase 4's new module (`ci_gate.py` and the `ci-gate` CLI
+command) is implemented and manually verified against real runs --
+ad hoc before/after pairs that newly trip a parity rule, a genuine
+engine-model divergence, and a cost regression all at once, and a
+config-driven batch run against `examples/ci_gate_example.json` that
+passes as checked in -- but has no tests of its own yet; those are added
+independently from this plan, the README, and the code's own
+docstrings/`--help` output. Start **Phase 5** next:
 
-1. Add a `sql-parity-lab ci-gate` CLI command (and/or a
-   `sql_parity_lab/ci_gate/` module if the logic grows beyond a thin CLI
-   wrapper) that runs `detect.check_rules` and `diff.run_diff` against the
-   query/queries changed in a PR, plus `cost.compare.compare_cost` for a
-   before/after cost regression, and fails (exit 1) if either a parity
-   trap is newly introduced or the cost regression exceeds a configurable
-   threshold.
-2. Per the Phase 2 scope note below, call both `check` and `diff` (not
-   `diff` alone) for parity coverage, since `diff.py`'s engine models only
-   cover R001-R005.
-3. Add a GitHub Action (`.github/workflows/`) that wires the new CLI
-   command into a PR check, documented in the README alongside the
-   existing CI workflow.
-4. Leave Terraform modules for Phase 5.
-5. Phase 2 scope note, still relevant for the CI gate: the engine models
-   in `engines/duckdb_engine.py` only cover R001-R005. A query that trips
-   a different catalog rule will report "no divergence" from `diff` even
-   though `check` flags it -- the CI gate should call both `check` and
-   `diff` rather than relying on `diff` alone for full catalog coverage.
-   See `docs/ENGINE_MODELS.md` for the full reasoning.
-6. Phase 3 scope note for the CI gate: the cost estimator needs real
-   `--row-count`/`--avg-bytes`/partition info supplied by the caller --
-   it has no way to discover a real table's statistics on its own (by
-   design; see `docs/COST_MODEL.md`), so the CI gate will need a way for
-   a repo to declare its own tables' stats (e.g. a small config file) if
-   it's going to run unattended.
+1. Add `terraform/athena/` (workgroup + Glue catalog database/table
+   resources) and `terraform/bigquery/` (dataset + table resources)
+   modules whose schema/partitioning mirror what a user would hand to
+   `sql-parity-lab cost`/`diff` via `--schema`/`--partition-column`, so
+   the lab's documented catalog and a user's real infrastructure
+   declaration can stay in sync by eye.
+2. Validate with `terraform fmt -check` and `terraform validate` only.
+   Per the project's own ground rules (see the Vision section and
+   README's "What this is not"), **never** run `terraform apply` or
+   `terraform plan` against a real account, including in CI -- use the
+   mocked-provider testing pattern (`terraform test` with a `mock_provider`
+   block, or an equivalent fixture) so the modules are exercised without
+   any real AWS/GCP credentials.
+3. Add a GitHub Action step (or a new workflow) that runs `fmt -check` +
+   `validate` (+ the mocked tests) on every PR touching `terraform/`,
+   documented in the README alongside the existing CI workflows.
+4. Document the new modules' inputs/outputs in the README's "How it
+   works" and CLI reference is not applicable here (Terraform, not CLI);
+   add a short `docs/TERRAFORM.md` design doc matching the
+   `COST_MODEL.md`/`CI_GATE.md` pattern: what each module provisions,
+   what's deliberately not modeled (e.g. IAM policies beyond the minimum
+   needed for the workgroup/dataset to function, cross-account access),
+   and the explicit never-apply rule.
+5. After Phase 5, only **Phase 6** (the manual real-engine profile)
+   remains before the project can be marked COMPLETE -- see its
+   description above; it is a README-documented, explicitly opt-in
+   profile, not something this repo runs itself, so it may end up being
+   mostly a documentation addition plus a thin script a user runs by
+   hand with their own credentials.
 
 STATUS: IN_PROGRESS
