@@ -32,11 +32,12 @@ sql-parity-lab check "SELECT a / b, arr[1] FROM t ORDER BY a"
 sql-parity-lab transpile "SELECT a / b, arr[1] FROM t ORDER BY a" --from athena --to bigquery
 sql-parity-lab diff "SELECT a / b FROM t" --schema "a:int,b:int"
 sql-parity-lab cost "SELECT a, b FROM t WHERE dt = '2024-01-01'" --schema "a:int,b:int,dt:string" --row-count 1000000 --partition-column dt --partitions 365
+sql-parity-lab ci-gate --config examples/ci_gate_example.json
 ```
 
 ## Preview
 
-`sql-parity-lab --help` -- the four commands the CLI exposes:
+`sql-parity-lab --help` -- the seven commands the CLI exposes:
 
 ![sql-parity-lab --help](docs/screenshots/01-help.png)
 
@@ -88,6 +89,18 @@ to `SELECT *` scans 4x more bytes):
 
 ![cost-diff flagging a regression](docs/screenshots/10-cost-diff-regression.png)
 
+`sql-parity-lab ci-gate --config` -- running every before/after query pair
+declared in a config file and passing because neither edit introduces a
+new trap, a new divergence, or a cost regression:
+
+![ci-gate config, all queries pass](docs/screenshots/11-ci-gate-config-pass.png)
+
+`sql-parity-lab ci-gate` -- an ad hoc before/after check where the edit
+(adding a division) newly introduces a parity trap, a genuine engine-model
+divergence, *and* a cost regression, all three at once:
+
+![ci-gate failing on a newly introduced trap, divergence, and cost regression](docs/screenshots/12-ci-gate-fail.png)
+
 ## How it works
 
 1. **The rule catalog** (`sql_parity_lab/catalog.py`, rendered as
@@ -130,6 +143,17 @@ to `SELECT *` scans 4x more bytes):
    gate a CI step on a cost regression. See
    [`docs/COST_MODEL.md`](docs/COST_MODEL.md) for the pricing sources and
    exactly what is and isn't modeled.
+6. **`sql-parity-lab ci-gate`** combines all three signals -- `check`,
+   `diff`, and `cost-diff` -- into one pass/fail verdict per query,
+   comparing a query's text before and after a change and flagging only
+   what the change *newly* introduces: a parity rule that didn't match
+   before, a genuine engine-model divergence that didn't happen before,
+   or bytes scanned growing past a threshold. It can run against one
+   ad hoc query pair or, for unattended use, every query declared in a
+   JSON config file. See [`docs/CI_GATE.md`](docs/CI_GATE.md) for the
+   config format and exactly what it does and doesn't automate (notably:
+   it does not extract "the queries that changed" from a PR diff on its
+   own -- the caller supplies explicit before/after SQL).
 
 ### What this is not
 
@@ -147,7 +171,11 @@ Athena or BigQuery; see `docs/ENGINE_MODELS.md` for its known blind spots.
 `cost`/`cost-diff` estimate bytes scanned and dollar cost statically, from
 declared table statistics -- not by running anything against a real
 account or warehouse; see `docs/COST_MODEL.md` for exactly what the
-estimate does and doesn't account for.
+estimate does and doesn't account for. `ci-gate` only combines those same
+signals into one verdict; it does not add a fourth source of truth, and it
+does not read a pull request's diff to find "the queries that changed" --
+the caller always supplies explicit before/after SQL text (directly or via
+a config file), per `docs/CI_GATE.md`.
 
 A planned, explicitly opt-in **manual real-engine profile** will let a
 user with their own AWS/GCP credentials verify a specific catalog rule
@@ -166,6 +194,7 @@ sql-parity-lab check SQL [--file PATH] [--engine {athena,bigquery}]
 sql-parity-lab diff SQL --schema "col:type,..." [--file PATH] [--rows N] [--seed N] [--source {athena,bigquery}]
 sql-parity-lab cost SQL --schema "col:type,..." --row-count N [--file PATH] [--avg-bytes "col=bytes,..."] [--partition-column COL] [--partitions N] [--source {athena,bigquery}]
 sql-parity-lab cost-diff BEFORE_SQL AFTER_SQL --schema "col:type,..." --row-count N [--avg-bytes "col=bytes,..."] [--partition-column COL] [--partitions N] [--source {athena,bigquery}] [--threshold-pct PCT]
+sql-parity-lab ci-gate [BEFORE_SQL AFTER_SQL] [--config PATH] [--schema "col:type,..." --row-count N] [--avg-bytes "col=bytes,..."] [--partition-column COL] [--partitions N] [--rows N] [--seed N] [--source {athena,bigquery}] [--threshold-pct PCT]
 ```
 
 - `rules` lists every catalog rule (id, severity, category, title);
@@ -197,6 +226,16 @@ sql-parity-lab cost-diff BEFORE_SQL AFTER_SQL --schema "col:type,..." --row-coun
   reports the bytes/dollar delta between them; it exits `1` if bytes
   scanned grew by more than `--threshold-pct` (default `0`, i.e. any
   growth at all) and `0` otherwise, so it can also gate a CI step.
+- `ci-gate` combines `check`, `diff`, and `cost-diff` into one verdict
+  per query, flagging only what BEFORE_SQL -> AFTER_SQL newly introduces.
+  Either pass `BEFORE_SQL AFTER_SQL` directly (plus `--schema`/`--row-count`
+  together, or neither, for a parity-only check) or point `--config` at a
+  JSON file declaring reusable tables and a batch of before/after query
+  pairs (mutually exclusive with the positional arguments); see
+  `docs/CI_GATE.md` and [`examples/ci_gate_example.json`](examples/ci_gate_example.json)
+  for the config format. Exits `1` if any query's verdict is FAIL and `0`
+  otherwise, so it can gate a CI step on its own -- the one meant to wire
+  into an actual PR check (see `.github/workflows/ci-gate.yml`).
 
 ## Status
 

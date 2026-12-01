@@ -210,6 +210,34 @@ SHOTS = [
             "1000000",
         ],
     },
+    {
+        "name": "11-ci-gate-config-pass",
+        "title": "sql-parity-lab ci-gate --config examples/ci_gate_example.json",
+        "cmd": [
+            "sql-parity-lab",
+            "ci-gate",
+            "--config",
+            "examples/ci_gate_example.json",
+        ],
+    },
+    {
+        "name": "12-ci-gate-fail",
+        "title": "sql-parity-lab ci-gate (newly introduced trap + divergence + cost regression)",
+        "cmd": [
+            "sql-parity-lab",
+            "ci-gate",
+            "SELECT a FROM t",
+            "SELECT a / b FROM t",
+            "--schema",
+            "x:int,a:int,b:int",
+            "--row-count",
+            "1000",
+            "--rows",
+            "30",
+            "--seed",
+            "1",
+        ],
+    },
 ]
 
 
