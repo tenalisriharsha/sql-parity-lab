@@ -22,10 +22,10 @@ def runner() -> CliRunner:
     return CliRunner()
 
 
-def test_help_lists_all_seven_commands(runner: CliRunner):
+def test_help_lists_all_eight_commands(runner: CliRunner):
     result = runner.invoke(main, ["--help"])
     assert result.exit_code == 0
-    for command in ("rules", "show", "transpile", "check", "diff", "cost", "cost-diff"):
+    for command in ("rules", "show", "transpile", "check", "diff", "cost", "cost-diff", "ci-gate"):
         assert command in result.output
 
 
@@ -547,6 +547,188 @@ def test_cost_diff_accepts_bigquery_source(runner: CliRunner):
 def test_cost_diff_help_documents_options(runner: CliRunner):
     result = runner.invoke(main, ["cost-diff", "--help"])
     assert result.exit_code == 0
+    assert "--schema" in result.output
+    assert "--row-count" in result.output
+    assert "--threshold-pct" in result.output
+    assert "--source" in result.output
+
+
+def test_ci_gate_ad_hoc_parity_only_fail(runner: CliRunner):
+    result = runner.invoke(main, ["ci-gate", "SELECT a FROM t", "SELECT a / b FROM t"])
+    assert result.exit_code == 1
+    assert "newly introduced parity trap(s): R001" in result.output
+    assert "engine-model divergence: not checked" in result.output
+    assert "cost regression: not checked" in result.output
+    assert "verdict: FAIL" in result.output
+
+
+def test_ci_gate_ad_hoc_parity_only_pass(runner: CliRunner):
+    result = runner.invoke(main, ["ci-gate", "SELECT a FROM t", "SELECT a, b FROM t"])
+    assert result.exit_code == 0
+    assert "no newly introduced parity traps." in result.output
+    assert "verdict: PASS" in result.output
+
+
+def test_ci_gate_ad_hoc_with_table_flags_all_three_signals(runner: CliRunner):
+    # Known, reproducible int-division divergence (seed=2, rows=3; see test_diff.py).
+    result = runner.invoke(
+        main,
+        [
+            "ci-gate",
+            "SELECT a FROM t",
+            "SELECT a / b FROM t",
+            "--schema",
+            "a:int,b:int",
+            "--row-count",
+            "1000000",
+            "--rows",
+            "3",
+            "--seed",
+            "2",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "newly introduced parity trap(s): R001" in result.output
+    assert "engine-model divergence: NEWLY introduced" in result.output
+    assert "cost regression: yes" in result.output
+    assert "verdict: FAIL" in result.output
+
+
+def test_ci_gate_ad_hoc_with_table_clean_change_passes(runner: CliRunner):
+    result = runner.invoke(
+        main,
+        [
+            "ci-gate",
+            "SELECT a, b FROM t WHERE dt = '2024-01-01'",
+            "SELECT b, a FROM t WHERE dt = '2024-01-01'",
+            "--schema",
+            "a:int,b:int,dt:string",
+            "--row-count",
+            "1000000",
+        ],
+    )
+    assert result.exit_code == 0
+    assert "engine-model divergence: none." in result.output
+    assert "cost regression: no." in result.output
+    assert "verdict: PASS" in result.output
+
+
+def test_ci_gate_config_runs_the_checked_in_example_and_passes(runner: CliRunner):
+    result = runner.invoke(main, ["ci-gate", "--config", "examples/ci_gate_example.json"])
+    assert result.exit_code == 0
+    assert "== reorder_columns ==" in result.output
+    assert "== add_filter ==" in result.output
+    assert result.output.count("verdict: PASS") == 2
+
+
+def test_ci_gate_config_and_positional_sql_are_mutually_exclusive(runner: CliRunner):
+    result = runner.invoke(
+        main, ["ci-gate", "SELECT a FROM t", "SELECT a FROM t", "--config", "examples/ci_gate_example.json"]
+    )
+    assert result.exit_code == 2
+    assert "mutually exclusive" in result.output
+
+
+def test_ci_gate_missing_both_positional_and_config_is_a_usage_error(runner: CliRunner):
+    result = runner.invoke(main, ["ci-gate"])
+    assert result.exit_code == 2
+    assert "Provide BEFORE_SQL and AFTER_SQL, or use --config." in result.output
+
+
+def test_ci_gate_only_before_sql_is_a_usage_error(runner: CliRunner):
+    result = runner.invoke(main, ["ci-gate", "SELECT a FROM t"])
+    assert result.exit_code == 2
+
+
+def test_ci_gate_schema_without_row_count_is_a_usage_error(runner: CliRunner):
+    result = runner.invoke(main, ["ci-gate", "SELECT a FROM t", "SELECT a FROM t", "--schema", "a:int"])
+    assert result.exit_code == 2
+    assert "--schema and --row-count must be given together" in result.output
+
+
+def test_ci_gate_malformed_schema_is_a_click_exception(runner: CliRunner):
+    result = runner.invoke(
+        main, ["ci-gate", "SELECT a FROM t", "SELECT a FROM t", "--schema", "not-a-schema", "--row-count", "10"]
+    )
+    assert result.exit_code == 1
+    assert "Malformed schema entry" in result.output
+
+
+def test_ci_gate_missing_config_file_is_a_usage_error(runner: CliRunner):
+    result = runner.invoke(main, ["ci-gate", "--config", "/no/such/ci-gate.json"])
+    assert result.exit_code == 2
+
+
+def test_ci_gate_malformed_config_json_is_a_click_exception(runner: CliRunner, tmp_path):
+    config_path = tmp_path / "bad.json"
+    config_path.write_text("not json", encoding="utf-8")
+    result = runner.invoke(main, ["ci-gate", "--config", str(config_path)])
+    assert result.exit_code == 1
+    assert "invalid JSON" in result.output
+
+
+def test_ci_gate_config_with_no_queries_is_a_click_exception(runner: CliRunner, tmp_path):
+    config_path = tmp_path / "empty.json"
+    config_path.write_text('{"tables": {}, "queries": []}', encoding="utf-8")
+    result = runner.invoke(main, ["ci-gate", "--config", str(config_path)])
+    assert result.exit_code == 1
+    assert "no queries declared" in result.output
+
+
+def test_ci_gate_unparseable_after_sql_records_diff_and_cost_errors(runner: CliRunner):
+    result = runner.invoke(
+        main,
+        [
+            "ci-gate",
+            "SELECT a FROM t",
+            "SELECT FROM FROM FROM",
+            "--schema",
+            "a:int,b:int",
+            "--row-count",
+            "1000",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "error: diff:" in result.output
+    assert "error: cost:" in result.output
+    assert "verdict: FAIL" in result.output
+
+
+def test_ci_gate_bad_avg_bytes_column_is_recorded_as_a_cost_error(runner: CliRunner):
+    result = runner.invoke(
+        main,
+        [
+            "ci-gate",
+            "SELECT a FROM t",
+            "SELECT a, b FROM t",
+            "--schema",
+            "a:int,b:int",
+            "--row-count",
+            "1000",
+            "--avg-bytes",
+            "zzz=5",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "error: cost:" in result.output
+    assert "zzz" in result.output
+
+
+def test_ci_gate_invalid_source_choice_is_a_usage_error(runner: CliRunner):
+    result = runner.invoke(main, ["ci-gate", "SELECT 1", "SELECT 1", "--source", "snowflake"])
+    assert result.exit_code == 2
+
+
+def test_ci_gate_source_bigquery_is_accepted(runner: CliRunner):
+    result = runner.invoke(main, ["ci-gate", "SELECT a FROM t", "SELECT a, b FROM t", "--source", "bigquery"])
+    assert result.exit_code == 0
+    assert "verdict: PASS" in result.output
+
+
+def test_ci_gate_help_documents_both_invocation_forms(runner: CliRunner):
+    result = runner.invoke(main, ["ci-gate", "--help"])
+    assert result.exit_code == 0
+    assert "--config" in result.output
     assert "--schema" in result.output
     assert "--row-count" in result.output
     assert "--threshold-pct" in result.output
