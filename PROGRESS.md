@@ -58,6 +58,8 @@ docs/
                      bytes-scanned estimate models, what's deliberately not modeled
   CI_GATE.md         Design doc for the CI gate: the three signals, "newly
                      introduced" semantics, config file format, what's out of scope
+  TERRAFORM.md       Design doc for the Terraform modules: what each provisions,
+                     inputs/outputs, type mappings, what's deliberately not modeled
   screenshots/       Terminal screenshots embedded in the README
 
 examples/
@@ -67,13 +69,15 @@ scripts/
   generate_rule_catalog.py   Regenerates docs/RULE_CATALOG.md
   capture_screenshots.py     Captures the README preview screenshots
 
+terraform/
+  athena/            Glue catalog database/table + Athena workgroup module
+  bigquery/          BigQuery dataset + table module
+
 .github/workflows/
   ci.yml           Installs the package and runs the test suite
   ci-gate.yml      Smoke-tests `ci-gate --config examples/ci_gate_example.json`
+  terraform.yml    fmt/validate/test (mocked provider) for both terraform/ modules
 ```
-
-Planned additions for later phases (`terraform/`) are described below;
-nothing under that name exists yet.
 
 ## Phased build plan
 
@@ -135,10 +139,28 @@ nothing under that name exists yet.
   file format, and what's explicitly out of scope -- most importantly,
   this tool does not extract "the queries that changed" from a PR diff on
   its own; the caller always supplies explicit before/after SQL text.
-- [ ] **Phase 5 -- Terraform modules.** An Athena workgroup + Glue
-  catalog module and a BigQuery dataset module, validated with
-  `terraform fmt -check`, `terraform validate`, and mocked-provider
-  tests only -- never `terraform apply`.
+- [x] **Phase 5 -- Terraform modules.** `terraform/athena/` (Glue
+  catalog database + external Parquet table + Athena workgroup) and
+  `terraform/bigquery/` (dataset + table, with optional day time
+  partitioning) each take the same `columns = [{name, type}, ...]` +
+  optional `partition_column` input shape the lab's own `--schema`/
+  `--partition-column` CLI flags use, mapping the five lab column types
+  (int/float/string/timestamp/array_int) onto each engine's native
+  types (see `docs/TERRAFORM.md` for the exact tables). Both modules
+  declare `required_version >= 1.9.0` so their `partition_column`
+  variable validation can cross-reference `columns` (rejecting an
+  unknown column name, and for BigQuery, a column not declared with
+  type `timestamp`, since BigQuery time partitioning needs a
+  TIMESTAMP/DATE/DATETIME field). Validated with `terraform fmt -check`
+  and `terraform validate` (no credentials needed, never contacts a
+  real account) plus manual `terraform test` runs against a
+  `mock_provider` block exercising both the happy path (partition key
+  wiring) and the validation failures -- confirmed passing by hand
+  during this phase; the checked-in `*.tftest.hcl` suite itself is
+  added independently of this plan. **Never `terraform plan` or `apply`
+  against a real account, including in CI** -- enforced by
+  `.github/workflows/terraform.yml`, which only runs `fmt`/`init`/
+  `validate`/`test` per module on every push/PR touching `terraform/`.
 - [ ] **Phase 6 -- Manual real-engine profile.** An explicitly opt-in,
   never-automated profile documented in the README for checking the
   lab's rule catalog and detector output against a real Athena/BigQuery
@@ -147,45 +169,45 @@ nothing under that name exists yet.
 
 ## Where to resume
 
-Phases 1-4 are code-complete; the test suite (254 tests as of the last
-tester pass, before Phase 4's own tests are added) still passes
-unmodified. Phase 4's new module (`ci_gate.py` and the `ci-gate` CLI
-command) is implemented and manually verified against real runs --
-ad hoc before/after pairs that newly trip a parity rule, a genuine
-engine-model divergence, and a cost regression all at once, and a
-config-driven batch run against `examples/ci_gate_example.json` that
-passes as checked in -- but has no tests of its own yet; those are added
-independently from this plan, the README, and the code's own
-docstrings/`--help` output. Start **Phase 5** next:
+Phases 1-5 are code-complete. The Python test suite (302 tests as of
+this phase, unchanged by it since Phase 5 added no Python code) passes
+unmodified. Phase 5's Terraform modules (`terraform/athena/`,
+`terraform/bigquery/`) are implemented and manually verified: `terraform
+fmt -check` and `terraform validate` pass for both with no credentials,
+and a hand-written `mock_provider` plan (not checked in -- see below)
+confirmed partition-key wiring, the type maps, and both
+`partition_column` validation failures behave as documented. Neither
+module has a checked-in `*.tftest.hcl` suite yet; `terraform test` with
+zero test files currently reports "0 passed, 0 failed" and exits `0`,
+which is why `.github/workflows/terraform.yml` already runs `terraform
+test` unconditionally -- it will pick up real tests the moment they
+land without a workflow change. Start **Phase 6** next -- the last
+phase before COMPLETE:
 
-1. Add `terraform/athena/` (workgroup + Glue catalog database/table
-   resources) and `terraform/bigquery/` (dataset + table resources)
-   modules whose schema/partitioning mirror what a user would hand to
-   `sql-parity-lab cost`/`diff` via `--schema`/`--partition-column`, so
-   the lab's documented catalog and a user's real infrastructure
-   declaration can stay in sync by eye.
-2. Validate with `terraform fmt -check` and `terraform validate` only.
-   Per the project's own ground rules (see the Vision section and
-   README's "What this is not"), **never** run `terraform apply` or
-   `terraform plan` against a real account, including in CI -- use the
-   mocked-provider testing pattern (`terraform test` with a `mock_provider`
-   block, or an equivalent fixture) so the modules are exercised without
-   any real AWS/GCP credentials.
-3. Add a GitHub Action step (or a new workflow) that runs `fmt -check` +
-   `validate` (+ the mocked tests) on every PR touching `terraform/`,
-   documented in the README alongside the existing CI workflows.
-4. Document the new modules' inputs/outputs in the README's "How it
-   works" and CLI reference is not applicable here (Terraform, not CLI);
-   add a short `docs/TERRAFORM.md` design doc matching the
-   `COST_MODEL.md`/`CI_GATE.md` pattern: what each module provisions,
-   what's deliberately not modeled (e.g. IAM policies beyond the minimum
-   needed for the workgroup/dataset to function, cross-account access),
-   and the explicit never-apply rule.
-5. After Phase 5, only **Phase 6** (the manual real-engine profile)
-   remains before the project can be marked COMPLETE -- see its
-   description above; it is a README-documented, explicitly opt-in
-   profile, not something this repo runs itself, so it may end up being
-   mostly a documentation addition plus a thin script a user runs by
-   hand with their own credentials.
+1. Add a README section documenting the **manual real-engine profile**:
+   an explicitly opt-in way for a user with their own AWS/GCP
+   credentials to verify a specific catalog rule (e.g. R001, integer
+   division) against a live Athena workgroup or BigQuery project --
+   likely a short script under `scripts/` that takes a rule id and a
+   profile/connection flag, runs the rule's example query against both
+   a configured real engine and prints the result next to the catalog's
+   documented behavior, letting the user eyeball agreement by hand.
+2. The profile must never run unattended or in CI, and must never be
+   invoked by any other command in this repo (`check`/`diff`/`cost`/
+   `ci-gate` all stay fully local). Document this explicitly in both the
+   README and the script's own `--help`.
+3. It is fine for this to end up mostly documentation plus a thin
+   script -- the Vision and "What this is not" sections already commit
+   this project to never running real engine queries itself, so the
+   script's job is just to make that *possible* for a user who opts in
+   with their own credentials, not to add it to any automated path.
+4. Once Phase 6 lands: do one more full pass -- reread the whole README
+   top to bottom as a newcomer would, confirm the Quick Start commands
+   still work verbatim in a clean checkout, confirm all 11+ preview
+   screenshots still match current CLI output, run the full pytest
+   suite plus `terraform fmt -check`/`validate`/`test` for both modules,
+   write `DAILY_REPORT.md` summarizing what was built across every
+   phase/night, known limitations, and future ideas, and only then set
+   STATUS to COMPLETE.
 
 STATUS: IN_PROGRESS

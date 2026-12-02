@@ -1,6 +1,7 @@
 # sql-parity-lab
 
 [![CI](https://github.com/tenalisriharsha/sql-parity-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/tenalisriharsha/sql-parity-lab/actions/workflows/ci.yml)
+[![terraform](https://github.com/tenalisriharsha/sql-parity-lab/actions/workflows/terraform.yml/badge.svg)](https://github.com/tenalisriharsha/sql-parity-lab/actions/workflows/terraform.yml)
 
 A differential-testing lab for SQL that finds where the **same query
 text** quietly means something different on **AWS Athena** (Trino
@@ -154,6 +155,15 @@ divergence, *and* a cost regression, all three at once:
    config format and exactly what it does and doesn't automate (notably:
    it does not extract "the queries that changed" from a PR diff on its
    own -- the caller supplies explicit before/after SQL).
+7. **The Terraform modules** (`terraform/athena/`, `terraform/bigquery/`)
+   declare the real Athena (Glue catalog table + workgroup) and
+   BigQuery (dataset + table) infrastructure that matches a `--schema`
+   string, so a user can keep their real tables and the schema they hand
+   to `cost`/`diff` in sync by eye. They are validated with `terraform
+   fmt`/`validate` and a mocked-provider `terraform test` only -- never
+   applied, by this repo or anyone running its CI. See
+   [`docs/TERRAFORM.md`](docs/TERRAFORM.md) for both modules' inputs,
+   outputs, and type mappings.
 
 ### What this is not
 
@@ -236,6 +246,39 @@ sql-parity-lab ci-gate [BEFORE_SQL AFTER_SQL] [--config PATH] [--schema "col:typ
   for the config format. Exits `1` if any query's verdict is FAIL and `0`
   otherwise, so it can gate a CI step on its own -- the one meant to wire
   into an actual PR check (see `.github/workflows/ci-gate.yml`).
+
+## Terraform modules
+
+`terraform/athena/` and `terraform/bigquery/` declare the real tables
+behind a `--schema` string -- an Athena Glue catalog database/table and
+workgroup, or a BigQuery dataset/table -- so a user's real infrastructure
+and the schema they hand this lab's CLI can be reviewed side by side.
+Both take the same `columns = [{ name, type }, ...]` shape (`type` is one
+of the lab's five: `int`, `float`, `string`, `timestamp`, `array_int`)
+and an optional `partition_column`:
+
+```hcl
+module "orders_table" {
+  source = "./terraform/athena"
+
+  database_name          = "sql_parity_lab"
+  workgroup_name         = "sql-parity-lab"
+  s3_location            = "s3://my-bucket/orders/"
+  query_result_location  = "s3://my-bucket/athena-results/"
+  columns = [
+    { name = "a",  type = "int" },
+    { name = "b",  type = "int" },
+    { name = "dt", type = "timestamp" },
+  ]
+  partition_column = "dt"
+}
+```
+
+Neither module is ever applied by this repository -- only `terraform
+fmt`, `terraform validate`, and a mocked-provider `terraform test` run
+against them, in `.github/workflows/terraform.yml` and by hand. See
+[`docs/TERRAFORM.md`](docs/TERRAFORM.md) for both modules' full inputs,
+outputs, and type mappings.
 
 ## Status
 
