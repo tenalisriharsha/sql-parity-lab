@@ -17,6 +17,7 @@ from __future__ import annotations
 import html
 import pathlib
 import subprocess
+import sys
 
 from playwright.sync_api import sync_playwright
 
@@ -238,6 +239,31 @@ SHOTS = [
             "1",
         ],
     },
+    {
+        "name": "13-real-engine-help",
+        "title": "scripts/real_engine_check.py --help",
+        "cmd": [sys.executable, "scripts/real_engine_check.py", "--help"],
+        "display": "python3 scripts/real_engine_check.py --help",
+    },
+    {
+        "name": "14-real-engine-guard",
+        "title": "scripts/real_engine_check.py (refuses to run without the cost opt-in)",
+        "cmd": [
+            sys.executable,
+            "scripts/real_engine_check.py",
+            "R001",
+            "--engine",
+            "athena",
+            "--athena-database",
+            "mydb",
+            "--athena-workgroup",
+            "my-workgroup",
+        ],
+        "display": (
+            "python3 scripts/real_engine_check.py R001 --engine athena "
+            "--athena-database mydb --athena-workgroup my-workgroup"
+        ),
+    },
 ]
 
 
@@ -248,7 +274,7 @@ def main() -> None:
         page = browser.new_page(viewport={"width": 980, "height": 50})
         for shot in SHOTS:
             output, returncode = run_capture(shot["cmd"], cwd=ROOT)
-            display_cmd = " ".join(shot["cmd"])
+            display_cmd = shot.get("display") or " ".join(shot["cmd"])
             page_html = render_html(shot["title"], display_cmd, output, returncode)
             html_path = OUT_DIR / f"{shot['name']}.html"
             html_path.write_text(page_html, encoding="utf-8")
