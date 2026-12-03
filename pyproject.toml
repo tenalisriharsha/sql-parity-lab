@@ -21,6 +21,15 @@ dependencies = [
 dev = [
     "pytest>=7.4.0",
 ]
+athena = [
+    "boto3>=1.34.0",
+]
+bigquery = [
+    "google-cloud-bigquery>=3.17.0",
+]
+real-engine = [
+    "sql-parity-lab[athena,bigquery]",
+]
 
 [project.scripts]
 sql-parity-lab = "sql_parity_lab.cli:main"

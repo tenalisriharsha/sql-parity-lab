@@ -102,6 +102,17 @@ divergence, *and* a cost regression, all three at once:
 
 ![ci-gate failing on a newly introduced trap, divergence, and cost regression](docs/screenshots/12-ci-gate-fail.png)
 
+`scripts/real_engine_check.py --help` -- the one script in this repo
+that can run a query against a real Athena or BigQuery account, and
+only when a user runs it directly with their own credentials:
+
+![real_engine_check.py --help](docs/screenshots/13-real-engine-help.png)
+
+`scripts/real_engine_check.py` refusing to run without the required
+cost opt-in flag:
+
+![real_engine_check.py refuses to run without --i-understand-this-costs-money](docs/screenshots/14-real-engine-guard.png)
+
 ## How it works
 
 1. **The rule catalog** (`sql_parity_lab/catalog.py`, rendered as
@@ -164,6 +175,12 @@ divergence, *and* a cost regression, all three at once:
    applied, by this repo or anyone running its CI. See
    [`docs/TERRAFORM.md`](docs/TERRAFORM.md) for both modules' inputs,
    outputs, and type mappings.
+8. **`scripts/real_engine_check.py`** is the one explicitly opt-in
+   exception to all of the above: it runs a catalog rule's example
+   query against a real, user-supplied Athena or BigQuery account, for
+   a user who wants to verify a rule by hand. See "Manual real-engine
+   profile" below -- it is never invoked by this repository on its own
+   and never runs in CI.
 
 ### What this is not
 
@@ -187,12 +204,13 @@ does not read a pull request's diff to find "the queries that changed" --
 the caller always supplies explicit before/after SQL text (directly or via
 a config file), per `docs/CI_GATE.md`.
 
-A planned, explicitly opt-in **manual real-engine profile** will let a
-user with their own AWS/GCP credentials verify a specific catalog rule
-against a live Athena workgroup or BigQuery project. That profile is
-not implemented yet; when it lands it will never run unattended or in
-CI -- only ever invoked directly by a user who has decided to spend
-their own cloud spend and credentials on it.
+An explicitly opt-in **manual real-engine profile** lets a user with
+their own AWS/GCP credentials verify a specific catalog rule against a
+live Athena workgroup or BigQuery project -- see "Manual real-engine
+profile" below. It is never run unattended or in CI, and nothing else
+in this repository invokes it automatically; it only ever runs when a
+user runs it themselves, spending their own cloud credentials and
+cloud spend on it.
 
 ## CLI reference
 
@@ -280,11 +298,53 @@ against them, in `.github/workflows/terraform.yml` and by hand. See
 [`docs/TERRAFORM.md`](docs/TERRAFORM.md) for both modules' full inputs,
 outputs, and type mappings.
 
+## Manual real-engine profile
+
+Everything above -- `check`, `diff`, `cost`, `cost-diff`, `ci-gate` --
+is fully local: a catalog lookup, a heuristic, or a DuckDB
+approximation, never a query against a real account. For a user who
+has their own AWS or GCP credentials and wants to verify a specific
+catalog rule against a *live* Athena workgroup or BigQuery project by
+hand, `scripts/real_engine_check.py` runs that rule's example query for
+real and prints the result next to the catalog's documented behavior
+so you can eyeball agreement yourself.
+
+This script is **never** invoked by `sql-parity-lab` itself and is
+**never** run in CI -- it is the one explicitly opt-in exception to
+"this lab doesn't touch a real engine," and it only runs when a user
+runs it directly, spending their own cloud credentials and cloud spend.
+Every invocation requires `--i-understand-this-costs-money` as an
+explicit confirmation flag.
+
+```bash
+pip install -e ".[athena]"     # boto3, needed for --engine athena
+pip install -e ".[bigquery]"   # google-cloud-bigquery, needed for --engine bigquery
+
+python scripts/real_engine_check.py R001 --engine athena \
+  --i-understand-this-costs-money \
+  --athena-database mydb --athena-workgroup my-workgroup
+
+python scripts/real_engine_check.py R001 --engine bigquery \
+  --i-understand-this-costs-money \
+  --bigquery-project my-gcp-project
+```
+
+By default it runs the rule's own cataloged `example_sql` (e.g.
+`SELECT a / b FROM t` for R001), which assumes a table literally named
+`t` with matching columns already exists in the database/project you
+point it at -- pass your own query instead, as a positional argument or
+via `--file`, to check the rule against your own table and schema. See
+`python scripts/real_engine_check.py --help` for the full flag
+reference, including the Athena-specific (`--athena-database`,
+`--athena-workgroup`, `--athena-output-location`, `--region`) and
+BigQuery-specific (`--bigquery-project`) options.
+
 ## Status
 
-This project is under active development. See [PROGRESS.md](PROGRESS.md)
-for the full architecture, the phased build plan, and exactly what's
-done versus planned next.
+This project is feature-complete: all six phases of the build plan are
+done, the Python test suite passes, and both Terraform modules
+validate and test cleanly. See [PROGRESS.md](PROGRESS.md) for the full
+architecture and the phased build history.
 
 ## License
 
