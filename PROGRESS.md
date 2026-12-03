@@ -161,53 +161,73 @@ terraform/
   against a real account, including in CI** -- enforced by
   `.github/workflows/terraform.yml`, which only runs `fmt`/`init`/
   `validate`/`test` per module on every push/PR touching `terraform/`.
-- [ ] **Phase 6 -- Manual real-engine profile.** An explicitly opt-in,
-  never-automated profile documented in the README for checking the
-  lab's rule catalog and detector output against a real Athena/BigQuery
-  account, for users who have credentials and want to verify a specific
-  rule by hand.
+- [x] **Phase 6 -- Manual real-engine profile.** `scripts/real_engine_check.py`
+  is the one explicitly opt-in, never-automated exception to "this lab
+  never touches a real engine": it takes a catalog rule id and a
+  `--engine {athena,bigquery}` connection profile (`--athena-database`/
+  `--athena-workgroup`/`--athena-output-location`/`--region` for Athena,
+  `--bigquery-project` for BigQuery), runs that rule's cataloged
+  `example_sql` (or a user-supplied query/`--file`, for checking against
+  their own table) against a real, user-configured account via `boto3`
+  or `google-cloud-bigquery`, and prints the live result next to the
+  catalog's documented Athena/BigQuery behavior so a user can eyeball
+  agreement by hand. Every invocation requires an explicit
+  `--i-understand-this-costs-money` flag; the script is never invoked by
+  `check`/`diff`/`cost`/`ci-gate` or any other part of this repo, and
+  `.github/workflows/*.yml` never runs it. `boto3`/`google-cloud-bigquery`
+  are optional extras (`pip install -e ".[athena]"` / `".[bigquery]"` /
+  `".[real-engine]"` for both), not base dependencies, so the core
+  package stays dependency-light. Verified by hand: `--help`, every
+  argument-validation error path (missing `--i-understand-this-costs-money`,
+  missing engine-specific flags, unknown rule id, missing optional client
+  library), and a real `boto3` call against Athena with deliberately
+  invalid credentials (clean `ClientError` message, not a traceback, per
+  `pyproject.toml`'s `[project.optional-dependencies]` extras).
 
 ## Where to resume
 
-Phases 1-5 are code-complete. The Python test suite (302 tests as of
-this phase, unchanged by it since Phase 5 added no Python code) passes
-unmodified. Phase 5's Terraform modules (`terraform/athena/`,
-`terraform/bigquery/`) are implemented and manually verified: `terraform
-fmt -check` and `terraform validate` pass for both with no credentials,
-and a hand-written `mock_provider` plan (not checked in -- see below)
-confirmed partition-key wiring, the type maps, and both
-`partition_column` validation failures behave as documented. Neither
-module has a checked-in `*.tftest.hcl` suite yet; `terraform test` with
-zero test files currently reports "0 passed, 0 failed" and exits `0`,
-which is why `.github/workflows/terraform.yml` already runs `terraform
-test` unconditionally -- it will pick up real tests the moment they
-land without a workflow change. Start **Phase 6** next -- the last
-phase before COMPLETE:
+All six phases are code-complete. The Python test suite (302 tests)
+passes. Both Terraform modules (`terraform/athena/`, `terraform/bigquery/`)
+pass `terraform fmt -check`, `terraform validate`, and their checked-in
+`terraform test` suites (12 and 11 runs respectively) against both the
+CI-pinned Terraform 1.9.8 and a newer local Terraform -- fixed during
+this phase after PR #4 CI was failing `validate (athena)`/
+`validate (bigquery)`: both modules' `partition_column` validation used
+`var.partition_column == null || contains(...)`, and Terraform 1.9.8's
+`terraform test` does not reliably short-circuit `||` before evaluating
+`contains()` with a `null` second argument (reproduced locally against
+the exact pinned 1.9.8 binary; a `cond ? true : contains(...)` ternary
+does not have this bug and passes on both versions) -- see
+`terraform/athena/variables.tf` and `terraform/bigquery/variables.tf`.
 
-1. Add a README section documenting the **manual real-engine profile**:
-   an explicitly opt-in way for a user with their own AWS/GCP
-   credentials to verify a specific catalog rule (e.g. R001, integer
-   division) against a live Athena workgroup or BigQuery project --
-   likely a short script under `scripts/` that takes a rule id and a
-   profile/connection flag, runs the rule's example query against both
-   a configured real engine and prints the result next to the catalog's
-   documented behavior, letting the user eyeball agreement by hand.
-2. The profile must never run unattended or in CI, and must never be
-   invoked by any other command in this repo (`check`/`diff`/`cost`/
-   `ci-gate` all stay fully local). Document this explicitly in both the
-   README and the script's own `--help`.
-3. It is fine for this to end up mostly documentation plus a thin
-   script -- the Vision and "What this is not" sections already commit
-   this project to never running real engine queries itself, so the
-   script's job is just to make that *possible* for a user who opts in
-   with their own credentials, not to add it to any automated path.
-4. Once Phase 6 lands: do one more full pass -- reread the whole README
-   top to bottom as a newcomer would, confirm the Quick Start commands
-   still work verbatim in a clean checkout, confirm all 11+ preview
-   screenshots still match current CLI output, run the full pytest
-   suite plus `terraform fmt -check`/`validate`/`test` for both modules,
-   write `DAILY_REPORT.md` summarizing what was built across every
-   phase/night, known limitations, and future ideas, and only then set
-   STATUS to COMPLETE.
+The README's Preview section now has 14 screenshots (`docs/screenshots/`):
+the original 12 covering every CLI command, plus two for
+`scripts/real_engine_check.py` (`--help`, and refusing to run without
+`--i-understand-this-costs-money`) added in Phase 6.
 
-STATUS: IN_PROGRESS
+The full README Quick Start was re-run verbatim in a clean `git clone`
++ fresh venv + `pip install -e .` during this phase and matches the
+checked-in behavior exactly.
+
+Known limitations (see also `docs/ENGINE_MODELS.md`/`docs/COST_MODEL.md`
+for the detailed ones):
+
+- `scripts/real_engine_check.py`'s BigQuery and Athena code paths could
+  only be exercised against deliberately invalid credentials during
+  development (no real AWS/GCP account was available) -- the argument
+  parsing, opt-in guard, rule lookup, and error-handling paths are all
+  verified by hand, but a real successful query execution against a live
+  account has not been.
+- `diff` only models R001-R005; the other 23 catalog rules are
+  detection-only (`check`), not differential-tested.
+- The cost model (`docs/COST_MODEL.md`) does not model row-group-level
+  pruning, join fan-out, or compression.
+
+Future ideas (not planned, just notes): extend `diff`'s DuckDB models to
+cover more of the catalog (timestamp/timezone rules look most tractable
+next); a `--queries-from-diff` mode for `ci-gate` that extracts changed
+SQL literals from a git diff instead of requiring explicit before/after
+text; a hosted/cached version of the cost model's per-TB pricing
+constants instead of hardcoding them.
+
+STATUS: COMPLETE
