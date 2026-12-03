@@ -44,7 +44,7 @@ variable "partition_column" {
   default     = null
 
   validation {
-    condition     = var.partition_column == null || contains([for c in var.columns : c.name], var.partition_column)
+    condition     = var.partition_column == null ? true : contains([for c in var.columns : c.name], var.partition_column)
     error_message = "partition_column, if set, must name a column declared in columns."
   }
 }
