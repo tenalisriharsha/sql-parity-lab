@@ -126,7 +126,7 @@ cost opt-in flag:
 2. **`sql-parity-lab transpile`** uses sqlglot to rewrite a query from
    one engine's dialect into the other's, fixing the differences that
    are purely syntactic (sqlglot already knows, for example, that
-   `arr[1]` on Athena is `arr[OFFSET(0)]` on BigQuery, and that an
+   `arr[1]` on Athena is `arr[0]` on BigQuery, and that an
    implicit `NULLS LAST` needs to become explicit when crossing
    engines).
 3. **`sql-parity-lab check`** runs a lighter heuristic pass -- a mix of

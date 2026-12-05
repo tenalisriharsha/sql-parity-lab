@@ -134,7 +134,7 @@ means for how to interpret a match.
 - **Athena (Trino):** Trino's `arr[n]` subscript is 1-based: `arr[1]` is the first element.
 - **BigQuery:** BigQuery's array access requires `arr[OFFSET(n)]` (0-based) or `arr[ORDINAL(n)]` (1-based, for parity with other SQL dialects); the bare `arr[n]` offset form used by Trino is 0-based under the hood.
 - **Example:** `SELECT arr[1] FROM t`
-- **Note:** sqlglot's own athena<->bigquery transpile already rewrites the index (arr[1] <-> arr[OFFSET(0)]), confirming this mapping for the catalog.
+- **Note:** sqlglot's own athena<->bigquery transpile already rewrites the index (arr[1] <-> arr[0]), confirming this mapping for the catalog.
 
 ### R014: Out-of-bounds array access: NULL vs. error
 
