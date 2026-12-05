@@ -31,7 +31,7 @@ sql-parity-lab rules --category arithmetic
 sql-parity-lab show R001
 sql-parity-lab check "SELECT a / b, arr[1] FROM t ORDER BY a"
 sql-parity-lab transpile "SELECT a / b, arr[1] FROM t ORDER BY a" --from athena --to bigquery
-sql-parity-lab diff "SELECT a / b FROM t" --schema "a:int,b:int"
+sql-parity-lab diff "SELECT a / b FROM t" --schema "a:int,b:int" --rows 20 --seed 3
 sql-parity-lab cost "SELECT a, b FROM t WHERE dt = '2024-01-01'" --schema "a:int,b:int,dt:string" --row-count 1000000 --partition-column dt --partitions 365
 sql-parity-lab ci-gate --config examples/ci_gate_example.json
 ```
