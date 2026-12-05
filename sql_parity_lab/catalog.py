@@ -248,7 +248,7 @@ RULES: tuple[Rule, ...] = (
         bigquery_behavior="BigQuery's array access requires `arr[OFFSET(n)]` (0-based) or `arr[ORDINAL(n)]` (1-based, for parity with other SQL dialects); the bare `arr[n]` offset form used by Trino is 0-based under the hood.",
         example_sql="SELECT arr[1] FROM t",
         tags=("[1]", "[0]", "offset(", "ordinal("),
-        notes="sqlglot's own athena<->bigquery transpile already rewrites the index (arr[1] <-> arr[OFFSET(0)]), confirming this mapping for the catalog.",
+        notes="sqlglot's own athena<->bigquery transpile already rewrites the index (arr[1] <-> arr[0]), confirming this mapping for the catalog.",
     ),
     Rule(
         id="R014",
