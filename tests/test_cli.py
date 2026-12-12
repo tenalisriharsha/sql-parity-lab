@@ -80,6 +80,12 @@ def test_show_unknown_rule_is_a_click_exception(runner: CliRunner):
     assert "No such rule id" in result.output
 
 
+def test_show_unknown_rule_error_is_not_double_quoted(runner: CliRunner):
+    result = runner.invoke(main, ["show", "R999"])
+    assert result.exit_code == 1
+    assert result.output.strip() == "Error: No such rule id: 'R999'"
+
+
 def test_transpile_inline_sql_rewrites_array_index(runner: CliRunner):
     result = runner.invoke(main, ["transpile", "SELECT arr[1] FROM t", "--from", "athena", "--to", "bigquery"])
     assert result.exit_code == 0
