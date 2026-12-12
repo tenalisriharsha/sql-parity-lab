@@ -75,7 +75,7 @@ def show_cmd(rule_id: str) -> None:
     try:
         rule = get_rule(rule_id.upper())
     except KeyError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise click.ClickException(str(exc.args[0])) from exc
 
     click.echo(f"{rule.id}: {rule.title}")
     click.echo(f"category: {rule.category}   severity: {rule.severity}")
