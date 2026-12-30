@@ -110,3 +110,46 @@ def test_detect_rules_unsupported_engine_raises():
 def test_default_engine_is_athena():
     # Calling without an engine argument should behave like engine="athena".
     assert _ids(detect_rules("SELECT a / b FROM t")) == _ids(detect_rules("SELECT a / b FROM t", engine="athena"))
+
+
+def test_tag_inside_line_comment_is_not_flagged():
+    # "collate" only appears inside a `--` comment; the query itself never
+    # uses COLLATE, so R012 should not fire. (issue #12)
+    matches = detect_rules("SELECT a FROM t -- uses collate elsewhere")
+    assert "R012" not in _ids(matches)
+    assert matches == []
+
+
+def test_tag_inside_block_comment_is_not_flagged():
+    # Same as above but with a /* ... */ block comment instead of --.
+    matches = detect_rules("SELECT a FROM t /* uses collate elsewhere */")
+    assert "R012" not in _ids(matches)
+    assert matches == []
+
+
+def test_tag_inside_quoted_identifier_is_not_flagged():
+    # "timestamp" only appears as a quoted column alias, not as an actual
+    # TIMESTAMP type or function, so R006 should not fire. (issue #12)
+    matches = detect_rules('SELECT a AS "timestamp" FROM t')
+    assert "R006" not in _ids(matches)
+    assert matches == []
+
+
+def test_tag_inside_string_literal_is_not_flagged():
+    # "timestamp" only appears inside a single-quoted string literal alias.
+    matches = detect_rules("SELECT a AS 'timestamp' FROM t")
+    assert "R006" not in _ids(matches)
+    assert matches == []
+
+
+def test_real_collate_usage_still_matches():
+    # A genuine COLLATE clause (outside any comment/literal) must still be
+    # detected -- the fix for issue #12 must not remove real matches.
+    matches = detect_rules("SELECT a COLLATE 'en' FROM t")
+    assert "R012" in _ids(matches)
+
+
+def test_real_timestamp_cast_still_matches():
+    # A genuine CAST(... AS TIMESTAMP) must still be detected.
+    matches = detect_rules("SELECT CAST(a AS TIMESTAMP) FROM t")
+    assert "R006" in _ids(matches)

@@ -160,6 +160,24 @@ def test_check_engine_option_accepts_bigquery(runner: CliRunner):
     assert "R001" in result.output
 
 
+def test_check_keyword_in_sql_comment_is_not_flagged(runner: CliRunner):
+    # issue #12: "collate" only appears inside a `--` comment, so `check`
+    # must not report R012 or exit nonzero for this query.
+    result = runner.invoke(main, ["check", "SELECT a FROM t -- uses collate elsewhere"])
+    assert "R012" not in result.output
+    assert result.exit_code == 0
+    assert "No known parity traps detected." in result.output
+
+
+def test_check_keyword_in_quoted_identifier_is_not_flagged(runner: CliRunner):
+    # issue #12: "timestamp" only appears as a quoted column alias, not as
+    # an actual TIMESTAMP type/function, so `check` must not report R006.
+    result = runner.invoke(main, ["check", 'SELECT a AS "timestamp" FROM t'])
+    assert "R006" not in result.output
+    assert result.exit_code == 0
+    assert "No known parity traps detected." in result.output
+
+
 def test_read_sql_prefers_sql_argument_over_stdin(monkeypatch):
     assert _read_sql("SELECT 1", None) == "SELECT 1"
 
