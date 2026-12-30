@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError, TokenError
+from sqlglot.tokens import Tokenizer, TokenType
 
 from sql_parity_lab.catalog import RULES, Rule, get_rule
 from sql_parity_lab.dialects import resolve_dialect
@@ -27,6 +28,62 @@ from sql_parity_lab.dialects import resolve_dialect
 _SPECIAL_RULE_IDS = frozenset({"R001", "R004", "R005"})
 
 _ORDER_BY_CLAUSE_RE = re.compile(r"ORDER\s+BY\s+(.+?)(?:LIMIT\b|OFFSET\b|$)", re.IGNORECASE | re.DOTALL)
+
+# Token types whose text is a quoted literal (string or identifier): only
+# the *contents* between the delimiters are blanked out before tag matching,
+# so surrounding context (e.g. the keyword+quote in the "timestamp '" tag)
+# is left intact.
+_LITERAL_TOKEN_TYPES = frozenset(
+    {
+        TokenType.STRING,
+        TokenType.IDENTIFIER,
+        TokenType.NATIONAL_STRING,
+        TokenType.NATIONAL_RAW_STRING,
+        TokenType.RAW_STRING,
+        TokenType.HEX_STRING,
+        TokenType.BYTE_STRING,
+        TokenType.BIT_STRING,
+        TokenType.UNICODE_STRING,
+        TokenType.UNICODE_IDENTIFIER,
+        TokenType.OBJECT_IDENTIFIER,
+        TokenType.HEREDOC_STRING,
+    }
+)
+
+
+def _mask_comments_and_literals(sql: str) -> str:
+    """Blank out comment text and quoted literal/identifier *contents*.
+
+    Tag matching in ``_detect_by_tags`` is a plain substring search, so a
+    catalog tag that happens to appear inside a `--`/`/* */` comment or a
+    quoted string/identifier must not be searchable. Tokenizing (rather than
+    using regexes directly on the raw SQL) lets us tell a comment or quote
+    apart from the same characters appearing inside an unrelated literal,
+    e.g. a string containing the two characters ``--``.
+    """
+    try:
+        tokens = Tokenizer().tokenize(sql)
+    except TokenError:
+        return sql
+
+    chars = list(sql)
+    prev_end = -1
+    for token in tokens:
+        gap = sql[prev_end + 1 : token.start]
+        if gap.lstrip().startswith("--") or gap.lstrip().startswith("/*"):
+            for i in range(prev_end + 1, token.start):
+                chars[i] = " "
+        if token.token_type in _LITERAL_TOKEN_TYPES:
+            for i in range(token.start + 1, token.end):
+                chars[i] = " "
+        prev_end = token.end
+
+    trailing = sql[prev_end + 1 :]
+    if trailing.lstrip().startswith("--") or trailing.lstrip().startswith("/*"):
+        for i in range(prev_end + 1, len(sql)):
+            chars[i] = " "
+
+    return "".join(chars)
 
 
 @dataclass(frozen=True)
@@ -75,7 +132,7 @@ def _detect_null_ordering(sql: str) -> list[RuleMatch]:
 
 
 def _detect_by_tags(sql: str) -> list[RuleMatch]:
-    sql_lower = sql.lower()
+    sql_lower = _mask_comments_and_literals(sql).lower()
     matches: list[RuleMatch] = []
     for rule in RULES:
         if rule.id in _SPECIAL_RULE_IDS or not rule.tags:
