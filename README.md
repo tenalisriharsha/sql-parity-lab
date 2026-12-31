@@ -38,7 +38,7 @@ sql-parity-lab ci-gate --config examples/ci_gate_example.json
 
 ## Preview
 
-`sql-parity-lab --help` -- the seven commands the CLI exposes:
+`sql-parity-lab --help` -- the eight commands the CLI exposes:
 
 ![sql-parity-lab --help](docs/screenshots/01-help.png)
 
